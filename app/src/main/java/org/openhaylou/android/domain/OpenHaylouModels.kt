@@ -154,6 +154,7 @@ data class PhonCapabilities(
     val supportsHumNotchTracker: Boolean get() = hasFeature(24)
     val supportsSpeakToChat: Boolean get() = hasFeature(25)
     val supportsTransparencyProfiles: Boolean get() = hasFeature(26)
+    val supportsDeviceRename: Boolean get() = hasFeature(34)
 }
 
 enum class PhonQuietRoomMode(val wireCode: Int, val label: String) {

@@ -22,7 +22,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -44,7 +43,6 @@ import org.openhaylou.android.domain.DeviceTelemetryState
 import org.openhaylou.android.domain.FirmwareFlavor
 import org.openhaylou.android.domain.PhonFitCalibAction
 import org.openhaylou.android.domain.PhonSmartAncConfig
-import org.openhaylou.android.domain.truncateUtf8Safe
 import org.openhaylou.android.ui.components.AncStageCard
 import org.openhaylou.android.ui.components.SmartAncLabSection
 import org.openhaylou.android.ui.theme.OpenHaylouIcons
@@ -58,7 +56,6 @@ fun ControlScreen(
     onSelectAncDepth: (AncDepth) -> Unit,
     onToggleWindReduction: (Boolean) -> Unit,
     onToggleFindRing: (Boolean) -> Unit,
-    onRenameBluetooth: (String) -> Unit,
     onSelectAutoOffMinutes: (Int) -> Unit,
     onToggleWearDetection: (Boolean) -> Unit,
     onFactoryReset: () -> Unit,
@@ -67,7 +64,6 @@ fun ControlScreen(
     onRunFitCalibration: (PhonFitCalibAction, Boolean, Int) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    var showRenameDialog by remember { mutableStateOf(false) }
     var showFactoryResetDialog by remember { mutableStateOf(false) }
 
     val deviceNoun = if (capabilities.formFactor == DeviceFormFactor.TwsStereo) "earbuds" else "headphones"
@@ -203,38 +199,6 @@ fun ControlScreen(
             }
         }
 
-        if (capabilities.supportsRename) {
-            add {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(role = Role.Button) { showRenameDialog = true }
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Device name",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = telemetry.localBluetoothName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = OpenHaylouIcons.ChevronRight,
-                        contentDescription = "Rename",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-
         if (capabilities.supportsFactoryReset) {
             add {
                 Row(
@@ -301,44 +265,6 @@ fun ControlScreen(
                 }
             }
         }
-    }
-
-    if (showRenameDialog) {
-        var draftName by remember(telemetry.localBluetoothName) {
-            mutableStateOf(telemetry.localBluetoothName)
-        }
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text("Device name") },
-            text = {
-                OutlinedTextField(
-                    value = draftName,
-                    onValueChange = { candidate ->
-                        draftName = truncateUtf8Safe(candidate, 31)
-                    },
-                    singleLine = true,
-                    label = { Text("Name") },
-                    shape = MaterialTheme.shapes.medium,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        if (draftName.isNotBlank()) {
-                            onRenameBluetooth(draftName.trim())
-                        }
-                        showRenameDialog = false
-                    }
-                ) {
-                    Text("Save")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
     }
 
     if (showFactoryResetDialog) {

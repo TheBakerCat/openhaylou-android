@@ -411,4 +411,25 @@ object OpenHaylouIcons {
             }
         }
     }
+
+    val Check: ImageVector by lazy {
+        vector("Check") {
+            strokePath {
+                moveTo(5.5f, 12.5f)
+                lineTo(10f, 17f)
+                lineTo(18.5f, 7.5f)
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        vector("Close") {
+            strokePath {
+                moveTo(6.5f, 6.5f)
+                lineTo(17.5f, 17.5f)
+                moveTo(17.5f, 6.5f)
+                lineTo(6.5f, 17.5f)
+            }
+        }
+    }
 }

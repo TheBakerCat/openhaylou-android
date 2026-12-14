@@ -262,7 +262,7 @@ class OpenHaylouCoreEngine {
             supportsMultipoint = false,
             supportsTouchGestures = false,
             supportsFindRing = false,
-            supportsRename = false,
+            supportsRename = ofCaps.supportsDeviceRename,
             supportsAutoOff = false,
             supportsWearDetection = ofCaps.hasFeature(14),
             supportsFactoryReset = false,

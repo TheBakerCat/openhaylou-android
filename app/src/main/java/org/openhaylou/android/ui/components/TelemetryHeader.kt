@@ -5,7 +5,9 @@
 
 package org.openhaylou.android.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,24 +20,46 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.openhaylou.android.domain.ConnectionPhase
 import org.openhaylou.android.domain.DeviceCapabilities
 import org.openhaylou.android.domain.DeviceFormFactor
 import org.openhaylou.android.domain.DeviceTelemetryState
+import org.openhaylou.android.domain.FirmwareFlavor
 import org.openhaylou.android.domain.TransportKind
+import org.openhaylou.android.domain.truncateUtf8Safe
 import org.openhaylou.android.ui.theme.OpenHaylouIcons
 
 /**
@@ -52,8 +76,54 @@ fun TelemetryHeader(
     onOpenDevicePicker: () -> Unit,
     onCancelConnect: () -> Unit,
     onRefreshTelemetry: () -> Unit,
+    onRenameBluetooth: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val displayedName = if (
+        connectionPhase == ConnectionPhase.Connected ||
+        connectionPhase == ConnectionPhase.Connecting ||
+        connectionPhase == ConnectionPhase.ReconnectingCodecChange
+    ) {
+        telemetry.localBluetoothName.ifBlank { capabilities.marketingName }
+    } else {
+        "Haylou Audio"
+    }
+    val canRename = connectionPhase == ConnectionPhase.Connected && capabilities.supportsRename
+    val maxNameBytes = if (telemetry.firmwareFlavor == FirmwareFlavor.Phon) 28 else 31
+    var isEditingName by remember { mutableStateOf(false) }
+    var draftName by remember { mutableStateOf(TextFieldValue(displayedName)) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(canRename) {
+        if (!canRename) {
+            isEditingName = false
+        }
+    }
+
+    LaunchedEffect(isEditingName) {
+        if (isEditingName) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        }
+    }
+
+    fun cancelRename() {
+        isEditingName = false
+        keyboardController?.hide()
+    }
+
+    fun commitRename() {
+        val clean = truncateUtf8Safe(
+            draftName.text.filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }.trim(),
+            maxNameBytes,
+        ).trim()
+        if (clean.isNotEmpty() && clean != displayedName) {
+            onRenameBluetooth(clean)
+        }
+        isEditingName = false
+        keyboardController?.hide()
+    }
     val statusDotColor = when (connectionPhase) {
         ConnectionPhase.Connected -> MaterialTheme.colorScheme.primary
         ConnectionPhase.Scanning,
@@ -121,21 +191,108 @@ fun TelemetryHeader(
                     Spacer(modifier = Modifier.width(16.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (
-                                connectionPhase == ConnectionPhase.Connected ||
-                                connectionPhase == ConnectionPhase.Connecting ||
-                                connectionPhase == ConnectionPhase.ReconnectingCodecChange
-                            ) {
-                                telemetry.localBluetoothName.ifBlank { capabilities.marketingName }
+                        AnimatedContent(
+                            targetState = isEditingName && canRename,
+                            label = "inlineDeviceRename",
+                        ) { editing ->
+                            if (editing) {
+                                val trimmedValid = draftName.text.trim().isNotEmpty()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        BasicTextField(
+                                            value = draftName,
+                                            onValueChange = { candidate ->
+                                                val noCtrl = candidate.text.filter { ch ->
+                                                    ch.code >= 0x20 && ch.code != 0x7F
+                                                }
+                                                val bounded = truncateUtf8Safe(noCtrl, maxNameBytes)
+                                                val clampedStart = candidate.selection.start.coerceAtMost(bounded.length)
+                                                val clampedEnd = candidate.selection.end.coerceAtMost(bounded.length)
+                                                draftName = candidate.copy(
+                                                    text = bounded,
+                                                    selection = TextRange(clampedStart, clampedEnd),
+                                                )
+                                            },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.titleLarge.copy(
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(
+                                                capitalization = KeyboardCapitalization.Words,
+                                                imeAction = ImeAction.Done,
+                                            ),
+                                            keyboardActions = KeyboardActions(
+                                                onDone = { commitRename() },
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(focusRequester)
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = { commitRename() },
+                                        enabled = trimmedValid,
+                                        modifier = Modifier.size(36.dp),
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        ),
+                                    ) {
+                                        Icon(
+                                            imageVector = OpenHaylouIcons.Check,
+                                            contentDescription = "Save name",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { cancelRename() },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = OpenHaylouIcons.Close,
+                                            contentDescription = "Cancel rename",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
                             } else {
-                                "Haylou Audio"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                                Text(
+                                    text = displayedName,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = if (canRename) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(
+                                                role = Role.Button,
+                                                onClickLabel = "Rename device",
+                                            ) {
+                                                draftName = TextFieldValue(
+                                                    text = displayedName,
+                                                    selection = TextRange(displayedName.length),
+                                                )
+                                                isEditingName = true
+                                            }
+                                            .padding(vertical = 2.dp)
+                                    } else {
+                                        Modifier.padding(vertical = 2.dp)
+                                    },
+                                )
+                            }
+                        }
                         Spacer(modifier = Modifier.height(3.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -158,40 +315,42 @@ fun TelemetryHeader(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                if (!(isEditingName && canRename)) {
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (connectionPhase == ConnectionPhase.Connected) {
-                        IconButton(onClick = onRefreshTelemetry) {
-                            Icon(
-                                imageVector = OpenHaylouIcons.RefreshSync,
-                                contentDescription = "Refresh status",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (connectionPhase == ConnectionPhase.Connected) {
+                            IconButton(onClick = onRefreshTelemetry) {
+                                Icon(
+                                    imageVector = OpenHaylouIcons.RefreshSync,
+                                    contentDescription = "Refresh status",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = if (connectionPhase == ConnectionPhase.Connecting) {
+                                onCancelConnect
+                            } else {
+                                onOpenDevicePicker
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = when (connectionPhase) {
+                                    ConnectionPhase.Connected -> "Switch"
+                                    ConnectionPhase.Connecting -> "Cancel"
+                                    else -> "Connect"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
-                    }
-
-                    FilledTonalButton(
-                        onClick = if (connectionPhase == ConnectionPhase.Connecting) {
-                            onCancelConnect
-                        } else {
-                            onOpenDevicePicker
-                        },
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        Text(
-                            text = when (connectionPhase) {
-                                ConnectionPhase.Connected -> "Switch"
-                                ConnectionPhase.Connecting -> "Cancel"
-                                else -> "Connect"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                        )
                     }
                 }
             }

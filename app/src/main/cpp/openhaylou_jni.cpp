@@ -710,7 +710,10 @@ std::string serialize_phon_state_kv_from_snapshot(
     ss << "phon_state_rev=" << of_snap.state_revision << "\n";
     ss << "phon_pending=" << of_snap.pending_mutations << "\n";
     ss << "phon_rolled_back=" << (of_snap.last_mutation_rolled_back ? 1 : 0) << "\n";
-    ss << "bt_name=Haylou S40 (Phon)\n";
+    const std::string active_name = (of_snap.has_device_name && !of_snap.device_name.empty())
+        ? sanitize_single_line(of_snap.device_name)
+        : std::string("Phon-S40");
+    ss << "bt_name=" << active_name << "\n";
     ss << "fw_version="
        << static_cast<unsigned>(st.firmware_version[0]) << "."
        << static_cast<unsigned>(st.firmware_version[1]) << "."
@@ -1748,8 +1751,12 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeRenameBluetooth(
     jstring jname
 ) {
     auto ctx = find_session(handle);
-    if (ctx == nullptr || ctx->client == nullptr) return PHON_ERR_INVALID_ARG;
+    if (ctx == nullptr) return PHON_ERR_INVALID_ARG;
     const std::string name = jstring_to_utf8(env, jname);
+    if (ctx->is_phon && ctx->phon_client != nullptr) {
+        return static_cast<jint>(ctx->phon_client->set_device_name(name).error.code);
+    }
+    if (ctx->client == nullptr) return PHON_ERR_INVALID_ARG;
     return static_cast<jint>(ctx->client->set_bluetooth_name(name).error.code);
 }
 

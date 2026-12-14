@@ -9,7 +9,9 @@ import org.openhaylou.android.bluetooth.BluetoothTransportManager
 import org.openhaylou.android.core.OpenHaylouCoreEngine
 import org.openhaylou.android.data.DeviceRepository
 import org.openhaylou.android.domain.CustomEqPreset
+import org.openhaylou.android.domain.DeviceCapabilities
 import org.openhaylou.android.domain.FirmwareFlavor
+import org.openhaylou.android.domain.PhonCapabilities
 import org.openhaylou.android.domain.PeqFilterType
 import org.openhaylou.android.domain.PeqLayerKind
 import org.openhaylou.android.domain.PeqStudioState
@@ -332,5 +334,16 @@ class StockAndPhonSeparationTest {
         } finally {
             Locale.setDefault(originalLocale)
         }
+    }
+
+    @Test
+    fun phonCapabilitiesExposeDeviceRenameFromFeatureBit34() {
+        val engine = OpenHaylouCoreEngine()
+        val withRename = PhonCapabilities(featureFlags = 1L shl 34)
+        val withoutRename = PhonCapabilities(featureFlags = 0L)
+        assertTrue(withRename.supportsDeviceRename)
+        assertFalse(withoutRename.supportsDeviceRename)
+        assertTrue(engine.applyPhonCapabilities(DeviceCapabilities(), withRename).supportsRename)
+        assertFalse(engine.applyPhonCapabilities(DeviceCapabilities(), withoutRename).supportsRename)
     }
 }

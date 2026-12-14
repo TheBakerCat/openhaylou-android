@@ -59,6 +59,7 @@ import org.openhaylou.android.domain.TargetEmulationPreset
 import org.openhaylou.android.domain.TouchTrigger
 import org.openhaylou.android.domain.TransportKind
 import org.openhaylou.android.domain.UfwValidationReport
+import org.openhaylou.android.domain.truncateUtf8Safe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -951,7 +952,13 @@ class DeviceRepository(
                     _phonCapabilities.value = ofCaps
                     _capabilities.value = coreEngine.applyPhonCapabilities(caps, ofCaps)
                     _transportKind.value = TransportKind.SimulatedDevice
-                    _telemetry.value = snap.copy(localBluetoothName = device.name)
+                    _telemetry.value = if (
+                        snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio"
+                    ) {
+                        snap.copy(localBluetoothName = device.name)
+                    } else {
+                        snap
+                    }
                     hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                     _connectionPhase.value = ConnectionPhase.Connected
                     probeSilentCrashDump(handle)
@@ -1029,7 +1036,13 @@ class DeviceRepository(
                             val snap = coreEngine.decodeTelemetrySnapshot(rawKv)
                             _phonCapabilities.value = ofCaps
                             _capabilities.value = coreEngine.applyPhonCapabilities(caps, ofCaps)
-                            _telemetry.value = snap.copy(localBluetoothName = device.name.ifBlank { caps.marketingName })
+                            _telemetry.value = if (
+                                snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio"
+                            ) {
+                                snap.copy(localBluetoothName = device.name.ifBlank { caps.marketingName })
+                            } else {
+                                snap
+                            }
                             hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                             _connectionPhase.value = ConnectionPhase.Connected
                             probeSilentCrashDump(handle)
@@ -1363,8 +1376,15 @@ class DeviceRepository(
         coreEngine.setFindRing(h, ringing)
     }
 
-    fun renameBluetooth(newName: String) = runCoreCommand { h ->
-        coreEngine.renameBluetooth(h, newName)
+    fun renameBluetooth(newName: String) {
+        val maxBytes = if (_telemetry.value.firmwareFlavor == FirmwareFlavor.Phon) 28 else 31
+        val sanitized = newName.filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }.trim()
+        val clean = truncateUtf8Safe(sanitized, maxBytes).trim()
+        if (clean.isEmpty() || clean == _telemetry.value.localBluetoothName) return
+        _telemetry.value = _telemetry.value.copy(localBluetoothName = clean)
+        runCoreCommand { h ->
+            coreEngine.renameBluetooth(h, clean)
+        }
     }
 
     fun setWearDetection(enabled: Boolean) {

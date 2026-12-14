@@ -218,6 +218,7 @@ fun OpenHaylouApp(
                             onOpenDevicePicker = { showDevicePicker = true },
                             onCancelConnect = viewModel::disconnect,
                             onRefreshTelemetry = viewModel::refreshTelemetry,
+                            onRenameBluetooth = viewModel::renameBluetooth,
                         )
 
                         if (state.crashDump.present && !state.crashDump.dismissed) {
@@ -282,7 +283,6 @@ fun OpenHaylouApp(
                                     onSelectAncDepth = viewModel::setAncDepth,
                                     onToggleWindReduction = viewModel::setWindNoiseReduction,
                                     onToggleFindRing = viewModel::setFindRing,
-                                    onRenameBluetooth = viewModel::renameBluetooth,
                                     onSelectAutoOffMinutes = viewModel::setAutoOffMinutes,
                                     onToggleWearDetection = viewModel::setWearDetection,
                                     onFactoryReset = viewModel::factoryReset,
@@ -340,7 +340,6 @@ fun OpenHaylouApp(
                                     onSelectAncDepth = viewModel::setAncDepth,
                                     onToggleWindReduction = viewModel::setWindNoiseReduction,
                                     onToggleFindRing = viewModel::setFindRing,
-                                    onRenameBluetooth = viewModel::renameBluetooth,
                                     onSelectAutoOffMinutes = viewModel::setAutoOffMinutes,
                                     onToggleWearDetection = viewModel::setWearDetection,
                                     onFactoryReset = viewModel::factoryReset,
