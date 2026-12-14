@@ -27,9 +27,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelUuid
+import org.openhaylou.android.core.GitHubReleaseUpdater
 import org.openhaylou.android.core.OpenHaylouCoreEngine
 import org.openhaylou.android.core.OpenHaylouOtaLog
 import org.openhaylou.android.domain.DeviceCapabilities
+import org.openhaylou.android.domain.DeviceFormFactor
 import org.openhaylou.android.domain.DiscoveredDevice
 import org.openhaylou.android.domain.FirmwareFlavor
 import org.openhaylou.android.domain.PhonBeaconInfo
@@ -116,6 +118,34 @@ class BluetoothTransportManager(
         }
 
         private val PHON_WORD_REGEX = Regex("(?i)\\bphon\\b")
+        private val S40_TOKEN_REGEX = Regex("(?i)(^|[^a-z0-9])(phon[-_ ]?)?s40([^a-z0-9]|$)")
+
+        internal fun isS40DeviceName(rawName: String?): Boolean {
+            val trimmed = rawName?.trim().orEmpty()
+            return trimmed.isNotEmpty() && S40_TOKEN_REGEX.containsMatchIn(trimmed)
+        }
+
+        internal fun isConfirmedS40PhonDevice(
+            modelId: Int,
+            rawName: String?,
+            phonBeacon: PhonBeaconInfo?,
+        ): Boolean {
+            val trimmed = rawName?.trim().orEmpty()
+            if (trimmed.isNotEmpty()) {
+                val slug = GitHubReleaseUpdater.resolvePhonOtaBoardSlug(modelId = null, modelName = trimmed)
+                if (slug != null) {
+                    return slug == "s40"
+                }
+            }
+            if (phonBeacon != null) {
+                return if (phonBeacon.hasManufacturerBeacon) {
+                    phonBeacon.modelId == GitHubReleaseUpdater.PHON_MODEL_ID_S40
+                } else {
+                    isS40DeviceName(trimmed)
+                }
+            }
+            return isS40DeviceName(trimmed)
+        }
 
         internal fun isPhonEndpointName(rawName: String?): Boolean {
             val trimmed = rawName?.trim().orEmpty()
@@ -321,10 +351,17 @@ class BluetoothTransportManager(
             val svcUuids = record.serviceUuids?.map { it.uuid.toString() }.orEmpty()
             val phonBeacon = coreEngine.parsePhonAdvertisement(phonMfg, svcUuids, localName)
             if (phonBeacon != null) {
+                val isConfirmedS40 = isConfirmedS40PhonDevice(
+                    modelId = phonBeacon.modelId,
+                    rawName = localName,
+                    phonBeacon = phonBeacon,
+                )
+                val resolvedName = localName?.takeIf { it.isNotBlank() }
+                    ?: if (isConfirmedS40) "Haylou S40 (Phon)" else "Phon Device"
                 registerHardwareDevice(
                     device = device,
-                    rawName = localName ?: "Haylou S40 (Phon)",
-                    pid = 0x22,
+                    rawName = resolvedName,
+                    pid = if (isConfirmedS40) 0x22 else 0,
                     rssi = result.rssi,
                     isBonded = bonded,
                     isConfirmedHaylou = true,
@@ -439,16 +476,31 @@ class BluetoothTransportManager(
             val isConfirmedPhonControl = (existing?.firmwareFlavor == FirmwareFlavor.Phon && existing.phonBeacon != null) ||
                 (isPhonEndpointName(gattName) && !isLeAudioMediaEndpointName(gattName))
             if (isConfirmedPhonControl) {
+                val resolvedModelId = existing?.modelId
+                    ?: if (isS40DeviceName(gattName)) GitHubReleaseUpdater.PHON_MODEL_ID_S40 else 0
+                val resolvedBeacon = existing?.phonBeacon ?: PhonBeaconInfo(
+                    modelId = resolvedModelId,
+                    hasManufacturerBeacon = false,
+                    isConnectableReady = true,
+                )
+                val isConfirmedS40 = isConfirmedS40PhonDevice(
+                    modelId = resolvedModelId,
+                    rawName = gattName.ifBlank { existing?.name },
+                    phonBeacon = resolvedBeacon,
+                )
                 registerHardwareDevice(
                     device = device,
-                    rawName = gattName.ifBlank { existing?.name ?: "Haylou S40 (Phon)" },
-                    pid = existing?.pid ?: 0x22,
+                    rawName = gattName.ifBlank {
+                        existing?.name?.takeIf { it.isNotBlank() }
+                            ?: if (isConfirmedS40) "Haylou S40 (Phon)" else "Phon Device"
+                    },
+                    pid = existing?.pid ?: if (isConfirmedS40) 0x22 else 0,
                     rssi = 0,
                     isBonded = runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false),
                     isConfirmedHaylou = true,
                     firmwareFlavor = FirmwareFlavor.Phon,
-                    modelId = existing?.modelId ?: 18,
-                    phonBeacon = existing?.phonBeacon ?: PhonBeaconInfo(isConnectableReady = true),
+                    modelId = resolvedModelId,
+                    phonBeacon = resolvedBeacon,
                 )
             }
         }
@@ -1429,10 +1481,19 @@ class BluetoothTransportManager(
         ) {
             knownPhonIds.add(opaqueId)
         }
-        val caps = coreEngine.capabilitiesForPid(pid)
+        val isConfirmedS40 = firmwareFlavor == FirmwareFlavor.Phon &&
+            isConfirmedS40PhonDevice(modelId, rawName, phonBeacon)
+        val caps = if (firmwareFlavor != FirmwareFlavor.Phon || isConfirmedS40) {
+            coreEngine.capabilitiesForPid(pid)
+        } else {
+            null
+        }
         val subtitle = when {
-            firmwareFlavor == FirmwareFlavor.Phon -> "Phon · ${caps.marketingName}"
-            isConfirmedHaylou -> caps.marketingName
+            firmwareFlavor == FirmwareFlavor.Phon && isConfirmedS40 ->
+                "Phon · ${caps?.marketingName ?: "Haylou S40"}"
+            firmwareFlavor == FirmwareFlavor.Phon ->
+                "Phon Device"
+            isConfirmedHaylou -> caps?.marketingName ?: "Haylou Audio"
             else -> "Paired Bluetooth audio"
         }
 
@@ -1442,7 +1503,7 @@ class BluetoothTransportManager(
             redactedAddress = DiscoveredDevice.REDACTED_MAC,
             pid = pid,
             modelLabel = subtitle,
-            formFactor = caps.formFactor,
+            formFactor = caps?.formFactor ?: DeviceFormFactor.HeadsetSingle,
             rssiDbm = rssi,
             isBonded = isBonded,
             isSimulated = false,
@@ -1454,11 +1515,12 @@ class BluetoothTransportManager(
         _hardwareDevices.update { current ->
             val existing = current.firstOrNull { it.id == opaqueId }
             val merged = if (existing != null && existing.firmwareFlavor == FirmwareFlavor.Phon && firmwareFlavor != FirmwareFlavor.Phon && !exactPidKnown) {
+                val existingConfirmedS40 = isConfirmedS40PhonDevice(existing.modelId, rawName, existing.phonBeacon)
                 item.copy(
                     firmwareFlavor = FirmwareFlavor.Phon,
                     modelId = existing.modelId,
                     phonBeacon = existing.phonBeacon,
-                    modelLabel = "Phon · ${caps.marketingName}",
+                    modelLabel = if (existingConfirmedS40) "Phon · Haylou S40" else "Phon Device",
                 )
             } else if (existing != null && existing.firmwareFlavor == FirmwareFlavor.StockHaylou && !exactPidKnown) {
                 item.copy(pid = existing.pid, modelLabel = existing.modelLabel, formFactor = existing.formFactor)

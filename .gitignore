@@ -9,8 +9,9 @@ app/.cxx/
 *.aab
 *.dex
 
-# Local SDK configuration (never commit)
+# Local SDK / Gradle toolchain config (never commit)
 local.properties
+gradle/gradle-daemon-jvm.properties
 
 # IDE / Editor / OS artifacts
 .idea/

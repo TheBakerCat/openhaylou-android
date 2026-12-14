@@ -551,16 +551,12 @@ class DeviceRepository(
             if (rolledBack || !isGuardActive(lastTelemetryMutationNs)) {
                 val activeId = _activeDevice.value?.id.orEmpty()
                 val hydrated = restoreStockCustomCurveIfNeeded(decoded, activeId)
-                _telemetry.value = if (
-                    !fallbackName.isNullOrBlank() &&
-                    (hydrated.localBluetoothName.isBlank() || hydrated.localBluetoothName == "Haylou Audio")
-                ) {
-                    hydrated.copy(localBluetoothName = fallbackName)
-                } else {
-                    hydrated
-                }
+                _telemetry.value = resolveDisplayNameFallback(hydrated, fallbackName)
             }
             if (decoded.firmwareFlavor == FirmwareFlavor.Phon) {
+                if (decoded.phonModelName.isNotBlank() && _capabilities.value.marketingName != decoded.phonModelName) {
+                    _capabilities.value = _capabilities.value.copy(marketingName = decoded.phonModelName)
+                }
                 hydratePhonStatesFromKv(stateKeyValueLines, fromAsyncCallback = true)
             }
         }
@@ -615,15 +611,7 @@ class DeviceRepository(
                                     _activeDevice.value?.id.orEmpty(),
                                 )
                                 if (ancEditGeneration.get() == startGen) {
-                                    val fallbackName = _activeDevice.value?.name
-                                    _telemetry.value = if (
-                                        !fallbackName.isNullOrBlank() &&
-                                        (snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio")
-                                    ) {
-                                        snap.copy(localBluetoothName = fallbackName)
-                                    } else {
-                                        snap
-                                    }
+                                    _telemetry.value = resolveDisplayNameFallback(snap, _activeDevice.value?.name)
                                 }
                                 markMutation(lastTelemetryMutationNs)
                                 res
@@ -766,15 +754,7 @@ class DeviceRepository(
                             }
                             markMutation(lastTelemetryMutationNs)
                             if (audioModeEditGeneration.get() == startGen) {
-                                val fallbackName = _activeDevice.value?.name
-                                _telemetry.value = if (
-                                    !fallbackName.isNullOrBlank() &&
-                                    (snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio")
-                                ) {
-                                    snap.copy(localBluetoothName = fallbackName)
-                                } else {
-                                    snap
-                                }
+                                _telemetry.value = resolveDisplayNameFallback(snap, _activeDevice.value?.name)
                             }
                         }
                     }
@@ -925,11 +905,26 @@ class DeviceRepository(
                 val caps = withContext(Dispatchers.IO) {
                     coreEngine.capabilitiesForPid(device.pid)
                 }
+                val initialMarketingName = if (device.firmwareFlavor == FirmwareFlavor.Phon) {
+                    if (BluetoothTransportManager.isConfirmedS40PhonDevice(device.modelId, device.name, device.phonBeacon)) {
+                        "Haylou S40"
+                    } else {
+                        device.name.ifBlank { "Phon Device" }
+                    }
+                } else {
+                    caps.marketingName
+                }
+                val initialCaps = if (device.firmwareFlavor == FirmwareFlavor.Phon) {
+                    caps.copy(marketingName = initialMarketingName)
+                } else {
+                    caps
+                }
                 _activeDevice.value = device
-                _capabilities.value = caps
+                _capabilities.value = initialCaps
                 _telemetry.value = DeviceTelemetryState(
-                    localBluetoothName = device.name.ifBlank { caps.marketingName },
+                    localBluetoothName = device.name.ifBlank { initialMarketingName },
                     firmwareFlavor = device.firmwareFlavor,
+                    phonModelId = if (device.firmwareFlavor == FirmwareFlavor.Phon) device.modelId else null,
                 )
 
                 val prevFwName = lastInspectedFirmwareName
@@ -939,7 +934,8 @@ class DeviceRepository(
                         fileName = prevFwName,
                         bytes = prevFwBytes,
                         activeFlavor = device.firmwareFlavor,
-                        stockMarketingName = caps.marketingName,
+                        stockMarketingName = initialCaps.marketingName,
+                        phonDisplayName = device.name.ifBlank { initialMarketingName },
                     )
                     stagedUfwBytes = if (reeval.isValid) prevFwBytes else null
                     _ufwReport.value = reeval
@@ -980,15 +976,14 @@ class DeviceRepository(
                     val snap = coreEngine.decodeTelemetrySnapshot(rawKv)
                     sessionHandle = handle
                     _phonCapabilities.value = ofCaps
-                    _capabilities.value = coreEngine.applyPhonCapabilities(caps, ofCaps)
+                    _capabilities.value = coreEngine.applyPhonCapabilities(
+                        base = initialCaps,
+                        ofCaps = ofCaps,
+                        deviceName = device.name,
+                        modelName = snap.phonModelName,
+                    )
                     _transportKind.value = TransportKind.SimulatedDevice
-                    _telemetry.value = if (
-                        snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio"
-                    ) {
-                        snap.copy(localBluetoothName = device.name)
-                    } else {
-                        snap
-                    }
+                    _telemetry.value = resolveDisplayNameFallback(snap, device.name)
                     hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                     _connectionPhase.value = ConnectionPhase.Connected
                     probeSilentCrashDump(handle)
@@ -1065,14 +1060,16 @@ class DeviceRepository(
                         if (sessionHandle == handle && syncOk) {
                             val snap = coreEngine.decodeTelemetrySnapshot(rawKv)
                             _phonCapabilities.value = ofCaps
-                            _capabilities.value = coreEngine.applyPhonCapabilities(caps, ofCaps)
-                            _telemetry.value = if (
-                                snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio"
-                            ) {
-                                snap.copy(localBluetoothName = device.name.ifBlank { caps.marketingName })
-                            } else {
-                                snap
-                            }
+                            _capabilities.value = coreEngine.applyPhonCapabilities(
+                                base = initialCaps,
+                                ofCaps = ofCaps,
+                                deviceName = device.name,
+                                modelName = snap.phonModelName,
+                            )
+                            _telemetry.value = resolveDisplayNameFallback(
+                                snap,
+                                device.name.ifBlank { snap.phonModelName.ifBlank { initialMarketingName } },
+                            )
                             hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                             _connectionPhase.value = ConnectionPhase.Connected
                             probeSilentCrashDump(handle)
@@ -1153,14 +1150,10 @@ class DeviceRepository(
                         }
                         if (sessionHandle == handle && _transportKind.value == TransportKind.ClassicRfcomm) {
                             val restored = restoreStockCustomCurveIfNeeded(snap, device.id)
-                            _telemetry.value = if (
-                                restored.localBluetoothName.isBlank() ||
-                                restored.localBluetoothName == "Haylou Audio"
-                            ) {
-                                restored.copy(localBluetoothName = device.name.ifBlank { caps.marketingName })
-                            } else {
-                                restored
-                            }
+                            _telemetry.value = resolveDisplayNameFallback(
+                                restored,
+                                device.name.ifBlank { caps.marketingName },
+                            )
                         }
                     } else {
                         sessionHandle = 0L
@@ -1452,6 +1445,7 @@ class DeviceRepository(
         bytes: ByteArray,
         activeFlavor: FirmwareFlavor?,
         stockMarketingName: String,
+        phonDisplayName: String = "Phon Device",
     ): UfwValidationReport {
         val targetFlavor = activeFlavor ?: if (isPhonOtaContainer(fileName, bytes)) {
             FirmwareFlavor.Phon
@@ -1463,6 +1457,7 @@ class DeviceRepository(
             fileName = fileName,
             bytes = bytes,
             stockMarketingName = stockMarketingName,
+            phonDisplayName = phonDisplayName,
         )
         return mismatchReport ?: withContext(Dispatchers.IO) {
             if (targetFlavor == FirmwareFlavor.Phon) {
@@ -1483,6 +1478,9 @@ class DeviceRepository(
                 bytes = bytes,
                 activeFlavor = activeFlavor,
                 stockMarketingName = _capabilities.value.marketingName,
+                phonDisplayName = _telemetry.value.phonModelName
+                    .ifBlank { _activeDevice.value?.name.orEmpty() }
+                    .ifBlank { "Phon Device" },
             )
             stagedUfwBytes = if (report.isValid) bytes else null
             _ufwReport.value = report
@@ -1559,15 +1557,7 @@ class DeviceRepository(
                     found to snapshot
                 }
                 _auracastSources.value = sources
-                val fallbackName = _activeDevice.value?.name
-                _telemetry.value = if (
-                    !fallbackName.isNullOrBlank() &&
-                    (snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio")
-                ) {
-                    snap.copy(localBluetoothName = fallbackName)
-                } else {
-                    snap
-                }
+                _telemetry.value = resolveDisplayNameFallback(snap, _activeDevice.value?.name)
             } finally {
                 _isScanningAuracast.value = false
             }
@@ -1649,15 +1639,7 @@ class DeviceRepository(
                         )
                     }
                     if (sessionHandle == h) {
-                        val fallbackName = _activeDevice.value?.name
-                        _telemetry.value = if (
-                            !fallbackName.isNullOrBlank() &&
-                            (liveSnap.localBluetoothName.isBlank() || liveSnap.localBluetoothName == "Haylou Audio")
-                        ) {
-                            liveSnap.copy(localBluetoothName = fallbackName)
-                        } else {
-                            liveSnap
-                        }
+                        _telemetry.value = resolveDisplayNameFallback(liveSnap, _activeDevice.value?.name)
                     }
                     return@launch
                 }
@@ -1692,15 +1674,7 @@ class DeviceRepository(
                 }
                 if (sessionHandle == h) {
                     val postSnap = coreEngine.readStateSnapshot(h)
-                    val fallbackName = _activeDevice.value?.name
-                    _telemetry.value = if (
-                        !fallbackName.isNullOrBlank() &&
-                        (postSnap.localBluetoothName.isBlank() || postSnap.localBluetoothName == "Haylou Audio")
-                    ) {
-                        postSnap.copy(localBluetoothName = fallbackName)
-                    } else {
-                        postSnap
-                    }
+                    _telemetry.value = resolveDisplayNameFallback(postSnap, _activeDevice.value?.name)
                 }
                 return@launch
             }
@@ -2486,7 +2460,8 @@ class DeviceRepository(
             if (_connectionPhase.value != ConnectionPhase.Connected || tel.firmwareFlavor != FirmwareFlavor.Phon) {
                 return@launch
             }
-            val fwRes = releaseUpdater.checkFirmwareUpdate(tel)
+            val modelId = _phonCapabilities.value?.modelId ?: _activeDevice.value?.modelId
+            val fwRes = releaseUpdater.checkFirmwareUpdate(tel, modelId = modelId)
             if (fwRes.isSuccess) {
                 _updateState.value = _updateState.value.copy(firmwareUpdate = fwRes.getOrNull())
             }
@@ -2511,7 +2486,8 @@ class DeviceRepository(
                 tel.firmwareFlavor == FirmwareFlavor.Phon
             val fwRes = if (checkFw) {
                 checkedPhonFwThisSession = true
-                releaseUpdater.checkFirmwareUpdate(tel)
+                val modelId = _phonCapabilities.value?.modelId ?: _activeDevice.value?.modelId
+                releaseUpdater.checkFirmwareUpdate(tel, modelId = modelId)
             } else {
                 Result.success<FirmwareReleaseInfo?>(null)
             }
@@ -3253,7 +3229,7 @@ class DeviceRepository(
                 fastPairModelIdHex = fpMid,
                 fastPairTxPowerDbm = normalizedTx,
                 swiftPairIntervalMs = (kv["pair_sp_int"]?.toIntOrNull() ?: base.swiftPairIntervalMs).coerceIn(100, 2000),
-                swiftPairName = (kv["pair_sp_name"] ?: base.swiftPairName).ifBlank { "Haylou S40" },
+                swiftPairName = (kv["pair_sp_name"] ?: base.swiftPairName).ifBlank { "Phon Device" },
             )
         }
 
@@ -3343,11 +3319,23 @@ class DeviceRepository(
                     bytes[6] == 0x41.toByte() &&
                     bytes[7] == 0x01.toByte())
 
+        internal fun resolveDisplayNameFallback(
+            snap: DeviceTelemetryState,
+            fallbackName: String?,
+        ): DeviceTelemetryState {
+            val cleanFallback = fallbackName?.takeIf { it.isNotBlank() } ?: return snap
+            val isGeneric = snap.localBluetoothName.isBlank() ||
+                snap.localBluetoothName == "Haylou Audio" ||
+                snap.localBluetoothName == "Phon Device"
+            return if (isGeneric) snap.copy(localBluetoothName = cleanFallback) else snap
+        }
+
         internal fun checkOtaContainerMismatch(
             activeFlavor: FirmwareFlavor,
             fileName: String,
             bytes: ByteArray,
             stockMarketingName: String = "Haylou S40",
+            phonDisplayName: String = "Phon Device",
         ): UfwValidationReport? {
             val looksLikePhonOta = isPhonOtaContainer(fileName, bytes)
             return if (activeFlavor == FirmwareFlavor.Phon) {
@@ -3356,7 +3344,7 @@ class DeviceRepository(
                         isValid = false,
                         fileName = fileName,
                         fileSizeBytes = bytes.size.toLong(),
-                        targetDeviceName = "Haylou S40 (Phon)",
+                        targetDeviceName = phonDisplayName.ifBlank { "Phon Device" },
                         preservesCalibration = false,
                         userMessage = "Phon headphones require a signed .phonota update package (not a stock .ufw file)",
                     )
@@ -3423,15 +3411,7 @@ class DeviceRepository(
                         coreEngine.readStateSnapshot(h),
                         _activeDevice.value?.id.orEmpty(),
                     )
-                    val fallbackName = _activeDevice.value?.name
-                    _telemetry.value = if (
-                        !fallbackName.isNullOrBlank() &&
-                        (snap.localBluetoothName.isBlank() || snap.localBluetoothName == "Haylou Audio")
-                    ) {
-                        snap.copy(localBluetoothName = fallbackName)
-                    } else {
-                        snap
-                    }
+                    _telemetry.value = resolveDisplayNameFallback(snap, _activeDevice.value?.name)
                     markMutation(lastTelemetryMutationNs)
                     res
                 }

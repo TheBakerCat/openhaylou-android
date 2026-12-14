@@ -58,6 +58,7 @@ data class PhonBeaconInfo(
     val isConnectableReady: Boolean = true,
     val isCharging: Boolean = false,
     val isOtaTentativePending: Boolean = false,
+    val hasManufacturerBeacon: Boolean = true,
 )
 
 enum class PhonAudioMode(val wireCode: Int, val label: String) {
@@ -529,7 +530,7 @@ data class OtaUiState(
 )
 
 data class DeviceTelemetryState(
-    val localBluetoothName: String = "Haylou S40",
+    val localBluetoothName: String = "",
     val firmwareVersion: String = "",
     val battery: BatteryTelemetry = BatteryTelemetry(headsetPercent = 85),
     val ancMode: AncMode = AncMode.NoiseCancellation,
@@ -567,6 +568,7 @@ data class DeviceTelemetryState(
     val phonBuildIsRelease: Boolean = false,
     val phonBuildIsDirty: Boolean = false,
     val phonModelName: String = "",
+    val phonModelId: Int? = null,
     val phonBank1Valid: Boolean = false,
     val phonBank2Valid: Boolean = false,
     val phonBank1Seq: Int = 0,

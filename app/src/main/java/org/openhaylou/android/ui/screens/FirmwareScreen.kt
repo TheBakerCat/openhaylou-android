@@ -108,8 +108,12 @@ fun FirmwareScreen(
         else -> "Ready for update"
     }
 
-    val resolvedModelName = if (isPhon && telemetry.phonModelName.isNotBlank()) {
-        telemetry.phonModelName
+    val resolvedModelName = if (isPhon) {
+        telemetry.phonModelName.ifBlank {
+            telemetry.localBluetoothName.takeIf { it.isNotBlank() && it != "Haylou Audio" }
+                ?: capabilities.marketingName.takeIf { it.isNotBlank() }
+                ?: "Phon Device"
+        }
     } else {
         capabilities.marketingName
     }

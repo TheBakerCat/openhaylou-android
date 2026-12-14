@@ -330,7 +330,7 @@ data class PairingProtoState(
     val fastPairModelIdHex: String = "000000",
     val fastPairTxPowerDbm: Int = -22,
     val swiftPairIntervalMs: Int = 250,
-    val swiftPairName: String = "Haylou S40",
+    val swiftPairName: String = "Phon Device",
 )
 
 enum class FindMyNetwork(val wireCode: Int, val keyByteLen: Int, val label: String) {

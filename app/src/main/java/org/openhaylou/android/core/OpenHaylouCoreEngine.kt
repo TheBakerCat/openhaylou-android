@@ -148,9 +148,10 @@ class OpenHaylouCoreEngine {
         val kv = parseKv(raw)
         if (!kv.bool("matched", false)) return null
         val batt = kv["battery_pct"]?.toIntOrNull()?.takeIf { it in 0..100 }
+        val hasMfgBeacon = kv.bool("has_mfg_beacon", hasMfg)
         return PhonBeaconInfo(
             beaconVersion = kv["beacon_version"]?.toIntOrNull() ?: 1,
-            modelId = kv["model_id"]?.toIntOrNull() ?: 18,
+            modelId = kv["model_id"]?.toIntOrNull() ?: 0,
             protoVersion = kv["proto_version"]?.toIntOrNull() ?: 1,
             flags = kv["flags"]?.toIntOrNull() ?: 0x01,
             batteryPercent = batt,
@@ -158,6 +159,7 @@ class OpenHaylouCoreEngine {
             isConnectableReady = kv.bool("connectable_ready", true),
             isCharging = kv.bool("charging", false),
             isOtaTentativePending = kv.bool("ota_tentative", false),
+            hasManufacturerBeacon = hasMfgBeacon,
         )
     }
 
@@ -250,8 +252,33 @@ class OpenHaylouCoreEngine {
         )
     }
 
-    fun applyPhonCapabilities(base: DeviceCapabilities, ofCaps: PhonCapabilities): DeviceCapabilities =
-        base.copy(
+    fun applyPhonCapabilities(
+        base: DeviceCapabilities,
+        ofCaps: PhonCapabilities,
+        deviceName: String = "",
+        modelName: String = "",
+    ): DeviceCapabilities {
+        val candidateName = modelName.ifBlank { deviceName }
+            .takeIf { it.isNotBlank() && it != "Phon Device" && it != "Haylou Audio" }
+        val resolvedSlug = GitHubReleaseUpdater.resolvePhonOtaBoardSlug(
+            modelId = ofCaps.modelId,
+            modelName = candidateName,
+        )
+        val isS40 = resolvedSlug == "s40"
+        val resolvedMarketingName = when {
+            modelName.isNotBlank() -> modelName
+            isS40 -> "Haylou S40"
+            deviceName.isNotBlank() && deviceName != "Haylou Audio" -> deviceName
+            else -> "Phon Device"
+        }
+        val resolvedModelCode = when {
+            isS40 -> "S40"
+            resolvedSlug != null -> resolvedSlug.uppercase(java.util.Locale.US)
+            else -> "PHON"
+        }
+        return base.copy(
+            modelCode = resolvedModelCode,
+            marketingName = resolvedMarketingName,
             supportsAnc = ofCaps.hasFeature(2),
             supportsTransparency = ofCaps.hasFeature(3),
             supportsAdaptiveAnc = ofCaps.hasFeature(4),
@@ -291,6 +318,7 @@ class OpenHaylouCoreEngine {
             supportsBankSwitch = ofCaps.supportsBankSwitch,
             supportsDeviceLogs = ofCaps.supportsDeviceLogs,
         )
+    }
 
     fun setPhonAudioMode(handle: Long, mode: PhonAudioMode): Boolean =
         handle != 0L && OpenHaylouNativeBridge.nativeSetPhonAudioMode(handle, mode.wireCode) == 0
@@ -374,7 +402,7 @@ class OpenHaylouCoreEngine {
             isValid = isValid,
             fileName = fileName,
             fileSizeBytes = kv["file_size"]?.toLongOrNull() ?: bytes.size.toLong(),
-            targetDeviceName = kv["chip_name"] ?: "Haylou S40 (Phon)",
+            targetDeviceName = kv["chip_name"] ?: "Phon Device",
             preservesCalibration = true,
             userMessage = if (isValid) {
                 "Verified Phon update package · Ready to install"
@@ -582,7 +610,8 @@ class OpenHaylouCoreEngine {
         val validPctRange = if (flavor == FirmwareFlavor.Phon) 0..100 else 1..100
 
         return DeviceTelemetryState(
-            localBluetoothName = kv["bt_name"] ?: "Haylou Audio",
+            localBluetoothName = kv["bt_name"]
+                ?: if (flavor == FirmwareFlavor.Phon) "Phon Device" else "Haylou Audio",
             firmwareVersion = rawFw,
             battery = BatteryTelemetry(
                 headsetPercent = kv["battery_headset"]?.toIntOrNull()?.takeIf { it in validPctRange },
@@ -630,6 +659,7 @@ class OpenHaylouCoreEngine {
             phonBuildIsRelease = kv.bool("phon_build_is_release", false),
             phonBuildIsDirty = kv.bool("phon_build_is_dirty", false),
             phonModelName = kv["phon_model_name"] ?: "",
+            phonModelId = kv["phon_model_id"]?.toIntOrNull(),
             phonBank1Valid = kv.bool("phon_bank1_valid", false),
             phonBank2Valid = kv.bool("phon_bank2_valid", false),
             phonBank1Seq = kv["phon_bank1_seq"]?.toIntOrNull() ?: 0,
@@ -1193,7 +1223,7 @@ class OpenHaylouCoreEngine {
             fastPairModelIdHex = kv["fp_mid"] ?: "000000",
             fastPairTxPowerDbm = kv["fp_tx"]?.toIntOrNull() ?: -60,
             swiftPairIntervalMs = kv["sp_int"]?.toIntOrNull() ?: 250,
-            swiftPairName = kv["sp_name"]?.ifBlank { "Haylou S40" } ?: "Haylou S40",
+            swiftPairName = kv["sp_name"]?.ifBlank { "Phon Device" } ?: "Phon Device",
         )
     }
 

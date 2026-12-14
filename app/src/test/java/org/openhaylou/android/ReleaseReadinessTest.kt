@@ -8,6 +8,7 @@ package org.openhaylou.android
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -244,5 +245,141 @@ class ReleaseReadinessTest {
                 now,
             )
         )
+    }
+
+    @Test
+    fun resolvePhonOtaBoardSlugMapsKnownBoardsAndRejectsUnknownOrStock() {
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(18, null))
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(null, "S40"))
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(18, "Haylou S40"))
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(null, "Phon-S40"))
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(null, "Haylou S40 (Phon)"))
+
+        assertEquals("generic-br28", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(null, "Phon-BR28"))
+        assertEquals("generic-br28", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(0, "generic_br28"))
+        assertEquals("generic-br28", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(0, "Phon Generic BR28"))
+        assertEquals("generic-br28", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(18, "Phon Generic BR28"))
+
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(null, null))
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(0, null))
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(0, "Haylou S35 ANC"))
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(18, "Unknown Board"))
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(11, "Haylou Flowbuds N55"))
+
+        val stockS40 = DeviceTelemetryState(
+            firmwareFlavor = FirmwareFlavor.StockHaylou,
+            localBluetoothName = "Haylou S40",
+        )
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(stockS40, 18))
+
+        val renamedPhonS40 = DeviceTelemetryState(
+            firmwareFlavor = FirmwareFlavor.Phon,
+            localBluetoothName = "Studio Headphones",
+            phonModelName = "Haylou S40",
+            phonModelId = 18,
+        )
+        assertEquals("s40", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(renamedPhonS40))
+
+        val phonBr28 = DeviceTelemetryState(
+            firmwareFlavor = FirmwareFlavor.Phon,
+            localBluetoothName = "Phon-BR28",
+            phonModelName = "Phon Generic BR28",
+            phonModelId = 0,
+        )
+        assertEquals("generic-br28", GitHubReleaseUpdater.resolvePhonOtaBoardSlug(phonBr28))
+
+        val unknownPhon = DeviceTelemetryState(
+            firmwareFlavor = FirmwareFlavor.Phon,
+            localBluetoothName = "Phon Device",
+            phonModelName = "Phon Custom Board",
+            phonModelId = 18,
+        )
+        assertNull(GitHubReleaseUpdater.resolvePhonOtaBoardSlug(unknownPhon))
+    }
+
+    @Test
+    fun multiBoardReleaseSelectsMatchingBoardPhonotaAndRejectsUnknownOrMissingChecksums() {
+        val multiBoardReleaseJson = """
+            {
+              "tag_name": "v0.2.0",
+              "name": "v0.2.0",
+              "body": "Multi-board Phon release",
+              "published_at": "2026-12-14T00:00:00Z",
+              "draft": false,
+              "assets": [
+                {
+                  "name": "phon-s40-0.2.0.phonota",
+                  "browser_download_url": "https://example.invalid/phon-s40-0.2.0.phonota",
+                  "size": 1024
+                },
+                {
+                  "name": "phon-generic-br28-0.2.0.phonota",
+                  "browser_download_url": "https://example.invalid/phon-generic-br28-0.2.0.phonota",
+                  "size": 2048
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
+                  "size": 256
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val s40Parsed = GitHubReleaseUpdater.parseFirmwareReleaseJson(multiBoardReleaseJson, "s40")
+        assertNotNull(s40Parsed)
+        assertEquals("phon-s40-0.2.0.phonota", s40Parsed!!.assetName)
+
+        val br28Parsed = GitHubReleaseUpdater.parseFirmwareReleaseJson(multiBoardReleaseJson, "generic-br28")
+        assertNotNull(br28Parsed)
+        assertEquals("phon-generic-br28-0.2.0.phonota", br28Parsed!!.assetName)
+
+        assertNull(GitHubReleaseUpdater.parseFirmwareReleaseJson(multiBoardReleaseJson, null))
+        assertNull(GitHubReleaseUpdater.parseFirmwareReleaseJson(multiBoardReleaseJson, "other-board"))
+
+        val s40Digest = GitHubReleaseUpdater.sha256Hex("S40_BYTES".toByteArray())
+        val br28Digest = GitHubReleaseUpdater.sha256Hex("BR28_BYTES".toByteArray())
+        val fullSums = """
+            $s40Digest  phon-s40-0.2.0.phonota
+            $br28Digest  phon-generic-br28-0.2.0.phonota
+        """.trimIndent()
+        val s40OnlySums = "$s40Digest  phon-s40-0.2.0.phonota"
+
+        val fullUpdater = GitHubReleaseUpdater(
+            fetchText = { url ->
+                if (url == GitHubReleaseUpdater.FW_RELEASE_URL) multiBoardReleaseJson else fullSums
+            },
+        )
+        val br28Tel = DeviceTelemetryState(
+            firmwareFlavor = FirmwareFlavor.Phon,
+            phonHasBuildInfo = true,
+            phonBuildMajor = 0,
+            phonBuildMinor = 1,
+            phonBuildPatch = 0,
+            phonBuildIsRelease = true,
+            phonModelName = "Phon Generic BR28",
+            phonModelId = 0,
+        )
+        val br28Update = fullUpdater.checkFirmwareUpdate(br28Tel).getOrThrow()
+        assertNotNull(br28Update)
+        assertEquals("phon-generic-br28-0.2.0.phonota", br28Update!!.assetName)
+
+        val s40Tel = br28Tel.copy(phonModelName = "Haylou S40", phonModelId = 18)
+        val s40Update = fullUpdater.checkFirmwareUpdate(s40Tel).getOrThrow()
+        assertNotNull(s40Update)
+        assertEquals("phon-s40-0.2.0.phonota", s40Update!!.assetName)
+
+        val unknownBoardTel = br28Tel.copy(phonModelName = "Phon Unknown Board", phonModelId = 18)
+        assertNull(fullUpdater.checkFirmwareUpdate(unknownBoardTel).getOrThrow())
+
+        val stockTel = br28Tel.copy(firmwareFlavor = FirmwareFlavor.StockHaylou, phonModelName = "Haylou S40")
+        assertNull(fullUpdater.checkFirmwareUpdate(stockTel).getOrThrow())
+
+        val missingBr28SumUpdater = GitHubReleaseUpdater(
+            fetchText = { url ->
+                if (url == GitHubReleaseUpdater.FW_RELEASE_URL) multiBoardReleaseJson else s40OnlySums
+            },
+        )
+        assertNull(missingBr28SumUpdater.checkFirmwareUpdate(br28Tel).getOrThrow())
     }
 }

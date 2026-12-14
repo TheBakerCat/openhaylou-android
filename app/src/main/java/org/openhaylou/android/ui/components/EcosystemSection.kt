@@ -518,7 +518,7 @@ fun EcosystemSection(
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     Text(
-                        text = "Settings -> Google -> Devices only lists already-saved Account-Key devices. To see the Fast Pair half-sheet popup, test on an Android phone where Phon-S40 is not currently paired in system Bluetooth (or tap \"Forget\" in Bluetooth settings first, or use Fast Pair Validator).",
+                        text = "Settings -> Google -> Devices only lists already-saved Account-Key devices. To see the Fast Pair half-sheet popup, test on an Android phone where your Phon device is not currently paired in system Bluetooth (or tap \"Forget\" in Bluetooth settings first, or use Fast Pair Validator).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

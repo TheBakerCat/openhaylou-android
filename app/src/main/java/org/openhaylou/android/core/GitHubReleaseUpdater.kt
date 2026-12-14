@@ -10,6 +10,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import org.json.JSONObject
 import org.openhaylou.android.domain.DeviceTelemetryState
+import org.openhaylou.android.domain.FirmwareFlavor
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -147,20 +148,31 @@ class GitHubReleaseUpdater(
     fun checkAppUpdate(currentVersionName: String): Result<AppReleaseInfo?> = runCatching {
         val current = SemVer.parse(currentVersionName)
             ?: return@runCatching null
-        val json = JSONObject(fetchText(APP_RELEASE_URL))
-        if (json.optBoolean("draft", false)) return@runCatching null
-        val tagName = json.optString("tag_name").trim()
+        val root = parseReleaseObject(fetchText(APP_RELEASE_URL)) ?: return@runCatching null
+        if (root.optBoolean("draft", false)) return@runCatching null
+        val tagName = root.optString("tag_name").trim()
         val remote = SemVer.parse(tagName) ?: return@runCatching null
         if (remote <= current) return@runCatching null
-        parseAppReleaseFromJson(json)
+        parseAppReleaseFromMap(root)
     }
 
-    fun checkFirmwareUpdate(telemetry: DeviceTelemetryState): Result<FirmwareReleaseInfo?> = runCatching {
-        val json = JSONObject(fetchText(FW_RELEASE_URL))
-        if (json.optBoolean("draft", false)) return@runCatching null
-        val tagName = json.optString("tag_name").trim()
+    fun checkFirmwareUpdate(
+        telemetry: DeviceTelemetryState,
+        modelId: Int? = telemetry.phonModelId,
+    ): Result<FirmwareReleaseInfo?> = runCatching {
+        val boardSlug = resolvePhonOtaBoardSlug(telemetry, modelId)
+            ?: return@runCatching null
+        val root = parseReleaseObject(fetchText(FW_RELEASE_URL)) ?: return@runCatching null
+        if (root.optBoolean("draft", false)) return@runCatching null
+        val tagName = root.optString("tag_name").trim()
         if (!isFirmwareUpdateAvailable(tagName, telemetry)) return@runCatching null
-        parseFirmwareReleaseFromJson(json)
+        val release = parseFirmwareReleaseFromMap(root, boardSlug)
+            ?: return@runCatching null
+        val sumsText = fetchText(release.sha256SumsUrl)
+        if (parseSha256Sums(sumsText, release.assetName) == null) {
+            return@runCatching null
+        }
+        release
     }
 
     fun downloadAndVerifyFirmware(release: FirmwareReleaseInfo): Result<ByteArray> = runCatching {
@@ -208,6 +220,49 @@ class GitHubReleaseUpdater(
             "https://api.github.com/repos/TheBakerCat/openhaylou-android/releases/latest"
         const val FW_RELEASE_URL =
             "https://api.github.com/repos/TheBakerCat/phon-fw/releases/latest"
+        const val PHON_MODEL_ID_S40 = 18
+
+        private val GENERIC_BR28_NAME_REGEX =
+            Regex("(^|[^a-z0-9])(generic[-_ ]?br28|phon[-_ ]?br28|br28)([^a-z0-9]|$)")
+        private val S40_NAME_REGEX =
+            Regex("(^|[^a-z0-9])(phon[-_ ]?)?s40([^a-z0-9]|$)")
+
+        fun resolvePhonOtaBoardSlug(
+            modelId: Int? = null,
+            modelName: String? = null,
+        ): String? {
+            val normalizedName = modelName
+                ?.trim()
+                ?.lowercase(Locale.US)
+                ?.replace('_', '-')
+                ?.replace(Regex("\\s+"), "-")
+                .orEmpty()
+            if (normalizedName.isNotEmpty()) {
+                return when {
+                    GENERIC_BR28_NAME_REGEX.containsMatchIn(normalizedName) -> "generic-br28"
+                    S40_NAME_REGEX.containsMatchIn(normalizedName) -> "s40"
+                    else -> null
+                }
+            }
+            return when (modelId) {
+                PHON_MODEL_ID_S40 -> "s40"
+                else -> null
+            }
+        }
+
+        fun resolvePhonOtaBoardSlug(
+            telemetry: DeviceTelemetryState,
+            modelId: Int? = telemetry.phonModelId,
+        ): String? {
+            if (telemetry.firmwareFlavor != FirmwareFlavor.Phon) return null
+            if (telemetry.phonModelName.isNotBlank()) {
+                return resolvePhonOtaBoardSlug(modelId = modelId, modelName = telemetry.phonModelName)
+            }
+            val btSlug = telemetry.localBluetoothName
+                .takeIf { it.isNotBlank() }
+                ?.let { resolvePhonOtaBoardSlug(modelId = null, modelName = it) }
+            return btSlug ?: resolvePhonOtaBoardSlug(modelId = modelId, modelName = null)
+        }
 
         fun isFirmwareUpdateAvailable(
             remoteTag: String,
@@ -232,65 +287,330 @@ class GitHubReleaseUpdater(
             }
         }
 
+        internal data class ReleaseAssetEntry(
+            val name: String,
+            val downloadUrl: String,
+            val sizeBytes: Long,
+        )
+
         fun parseAppReleaseFromJson(json: JSONObject): AppReleaseInfo? {
             val tag = json.optString("tag_name").trim()
             if (tag.isEmpty()) return null
             val assets = json.optJSONArray("assets") ?: return null
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name").trim()
-                val url = asset.optString("browser_download_url").trim()
-                if (name.endsWith(".apk", ignoreCase = true) && url.isNotEmpty()) {
+            val parsedAssets = buildList {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    add(
+                        ReleaseAssetEntry(
+                            name = asset.optString("name").trim(),
+                            downloadUrl = asset.optString("browser_download_url").trim(),
+                            sizeBytes = asset.optLong("size", 0L),
+                        )
+                    )
+                }
+            }
+            return selectAppReleaseAsset(
+                tag = tag,
+                title = json.optString("name").trim().ifEmpty { tag },
+                releaseNotes = json.optString("body").trim(),
+                publishedAt = json.optString("published_at").trim(),
+                assets = parsedAssets,
+            )
+        }
+
+        fun parseFirmwareReleaseJson(
+            rawJson: String,
+            boardSlug: String?,
+        ): FirmwareReleaseInfo? {
+            val root = parseReleaseObject(rawJson) ?: return null
+            return parseFirmwareReleaseFromMap(root, boardSlug)
+        }
+
+        fun parseFirmwareReleaseFromJson(
+            json: JSONObject,
+            boardSlug: String?,
+        ): FirmwareReleaseInfo? {
+            val tag = json.optString("tag_name").trim()
+            if (tag.isEmpty()) return null
+            val assets = json.optJSONArray("assets") ?: return null
+            val parsedAssets = buildList {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    add(
+                        ReleaseAssetEntry(
+                            name = asset.optString("name").trim(),
+                            downloadUrl = asset.optString("browser_download_url").trim(),
+                            sizeBytes = asset.optLong("size", 0L),
+                        )
+                    )
+                }
+            }
+            return selectFirmwareReleaseAsset(
+                tag = tag,
+                title = json.optString("name").trim().ifEmpty { tag },
+                releaseNotes = json.optString("body").trim(),
+                publishedAt = json.optString("published_at").trim(),
+                assets = parsedAssets,
+                boardSlug = boardSlug,
+            )
+        }
+
+        private fun parseAppReleaseFromMap(root: Map<String, Any?>): AppReleaseInfo? {
+            val tag = root.optString("tag_name").trim()
+            if (tag.isEmpty()) return null
+            val assets = root.optAssetEntries() ?: return null
+            return selectAppReleaseAsset(
+                tag = tag,
+                title = root.optString("name").trim().ifEmpty { tag },
+                releaseNotes = root.optString("body").trim(),
+                publishedAt = root.optString("published_at").trim(),
+                assets = assets,
+            )
+        }
+
+        private fun parseFirmwareReleaseFromMap(
+            root: Map<String, Any?>,
+            boardSlug: String?,
+        ): FirmwareReleaseInfo? {
+            val tag = root.optString("tag_name").trim()
+            if (tag.isEmpty()) return null
+            val assets = root.optAssetEntries() ?: return null
+            return selectFirmwareReleaseAsset(
+                tag = tag,
+                title = root.optString("name").trim().ifEmpty { tag },
+                releaseNotes = root.optString("body").trim(),
+                publishedAt = root.optString("published_at").trim(),
+                assets = assets,
+                boardSlug = boardSlug,
+            )
+        }
+
+        private fun selectAppReleaseAsset(
+            tag: String,
+            title: String,
+            releaseNotes: String,
+            publishedAt: String,
+            assets: List<ReleaseAssetEntry>,
+        ): AppReleaseInfo? {
+            for (asset in assets) {
+                if (asset.name.endsWith(".apk", ignoreCase = true) && asset.downloadUrl.isNotEmpty()) {
                     return AppReleaseInfo(
                         tagName = tag,
-                        title = json.optString("name").trim().ifEmpty { tag },
-                        releaseNotes = json.optString("body").trim(),
-                        publishedAt = json.optString("published_at").trim(),
-                        assetName = name,
-                        downloadUrl = url,
-                        sizeBytes = asset.optLong("size", 0L),
+                        title = title,
+                        releaseNotes = releaseNotes,
+                        publishedAt = publishedAt,
+                        assetName = asset.name,
+                        downloadUrl = asset.downloadUrl,
+                        sizeBytes = asset.sizeBytes,
                     )
                 }
             }
             return null
         }
 
-        fun parseFirmwareReleaseFromJson(json: JSONObject): FirmwareReleaseInfo? {
-            val tag = json.optString("tag_name").trim()
-            if (tag.isEmpty()) return null
-            val assets = json.optJSONArray("assets") ?: return null
+        private fun selectFirmwareReleaseAsset(
+            tag: String,
+            title: String,
+            releaseNotes: String,
+            publishedAt: String,
+            assets: List<ReleaseAssetEntry>,
+            boardSlug: String?,
+        ): FirmwareReleaseInfo? {
+            val slug = boardSlug?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+                ?: return null
+            val expectedPrefix = "phon-$slug-"
             var fwAssetName = ""
             var fwAssetUrl = ""
             var fwSize = 0L
             var sumsUrl = ""
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name").trim()
-                val url = asset.optString("browser_download_url").trim()
-                if (url.isEmpty()) continue
-                if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
-                    sumsUrl = url
+            for (asset in assets) {
+                if (asset.downloadUrl.isEmpty()) continue
+                if (asset.name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                    sumsUrl = asset.downloadUrl
                 } else if (
-                    name.startsWith("phon-s40-", ignoreCase = true) &&
-                    name.endsWith(".phonota", ignoreCase = true) &&
+                    asset.name.startsWith(expectedPrefix, ignoreCase = true) &&
+                    asset.name.endsWith(".phonota", ignoreCase = true) &&
                     fwAssetUrl.isEmpty()
                 ) {
-                    fwAssetName = name
-                    fwAssetUrl = url
-                    fwSize = asset.optLong("size", 0L)
+                    fwAssetName = asset.name
+                    fwAssetUrl = asset.downloadUrl
+                    fwSize = asset.sizeBytes
                 }
             }
             if (fwAssetUrl.isEmpty() || sumsUrl.isEmpty()) return null
             return FirmwareReleaseInfo(
                 tagName = tag,
-                title = json.optString("name").trim().ifEmpty { tag },
-                releaseNotes = json.optString("body").trim(),
-                publishedAt = json.optString("published_at").trim(),
+                title = title,
+                releaseNotes = releaseNotes,
+                publishedAt = publishedAt,
                 assetName = fwAssetName,
                 downloadUrl = fwAssetUrl,
                 sha256SumsUrl = sumsUrl,
                 sizeBytes = fwSize,
             )
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun parseReleaseObject(raw: String): Map<String, Any?>? =
+            runCatching { SimpleJsonParser(raw).parseValue() as? Map<String, Any?> }.getOrNull()
+
+        private fun Map<String, Any?>.optString(key: String): String =
+            (this[key] as? String).orEmpty()
+
+        private fun Map<String, Any?>.optBoolean(key: String, default: Boolean): Boolean =
+            (this[key] as? Boolean) ?: default
+
+        @Suppress("UNCHECKED_CAST")
+        private fun Map<String, Any?>.optAssetEntries(): List<ReleaseAssetEntry>? {
+            val arr = this["assets"] as? List<*> ?: return null
+            return arr.mapNotNull { entry ->
+                val obj = entry as? Map<String, Any?> ?: return@mapNotNull null
+                ReleaseAssetEntry(
+                    name = obj.optString("name").trim(),
+                    downloadUrl = obj.optString("browser_download_url").trim(),
+                    sizeBytes = (obj["size"] as? Number)?.toLong() ?: 0L,
+                )
+            }
+        }
+
+        private class SimpleJsonParser(private val src: String) {
+            private var pos = 0
+
+            fun parseValue(): Any? {
+                skipWs()
+                if (pos >= src.length) throw IllegalArgumentException("Unexpected end of JSON")
+                return when (val c = src[pos]) {
+                    '{' -> parseObject()
+                    '[' -> parseArray()
+                    '"' -> parseString()
+                    't' -> parseLiteral("true", true)
+                    'f' -> parseLiteral("false", false)
+                    'n' -> parseLiteral("null", null)
+                    '-', in '0'..'9' -> parseNumber()
+                    else -> throw IllegalArgumentException("Unexpected char '$c' at $pos")
+                }
+            }
+
+            private fun parseObject(): Map<String, Any?> {
+                pos++ // '{'
+                val map = LinkedHashMap<String, Any?>()
+                skipWs()
+                if (pos < src.length && src[pos] == '}') {
+                    pos++
+                    return map
+                }
+                while (true) {
+                    skipWs()
+                    val key = parseString()
+                    skipWs()
+                    if (pos >= src.length || src[pos] != ':') {
+                        throw IllegalArgumentException("Expected ':' at $pos")
+                    }
+                    pos++
+                    map[key] = parseValue()
+                    skipWs()
+                    if (pos >= src.length) throw IllegalArgumentException("Unterminated object")
+                    when (src[pos]) {
+                        ',' -> pos++
+                        '}' -> {
+                            pos++
+                            return map
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or '}' at $pos")
+                    }
+                }
+            }
+
+            private fun parseArray(): List<Any?> {
+                pos++ // '['
+                val list = ArrayList<Any?>()
+                skipWs()
+                if (pos < src.length && src[pos] == ']') {
+                    pos++
+                    return list
+                }
+                while (true) {
+                    list.add(parseValue())
+                    skipWs()
+                    if (pos >= src.length) throw IllegalArgumentException("Unterminated array")
+                    when (src[pos]) {
+                        ',' -> pos++
+                        ']' -> {
+                            pos++
+                            return list
+                        }
+                        else -> throw IllegalArgumentException("Expected ',' or ']' at $pos")
+                    }
+                }
+            }
+
+            private fun parseString(): String {
+                if (pos >= src.length || src[pos] != '"') {
+                    throw IllegalArgumentException("Expected '\"' at $pos")
+                }
+                pos++
+                val sb = StringBuilder()
+                while (pos < src.length) {
+                    val c = src[pos++]
+                    when (c) {
+                        '"' -> return sb.toString()
+                        '\\' -> {
+                            if (pos >= src.length) throw IllegalArgumentException("Unterminated escape")
+                            when (val esc = src[pos++]) {
+                                '"', '\\', '/' -> sb.append(esc)
+                                'b' -> sb.append('\b')
+                                'f' -> sb.append('\u000C')
+                                'n' -> sb.append('\n')
+                                'r' -> sb.append('\r')
+                                't' -> sb.append('\t')
+                                'u' -> {
+                                    if (pos + 4 > src.length) throw IllegalArgumentException("Invalid \\u escape")
+                                    val code = src.substring(pos, pos + 4).toInt(16)
+                                    sb.append(code.toChar())
+                                    pos += 4
+                                }
+                                else -> throw IllegalArgumentException("Invalid escape '\\$esc'")
+                            }
+                        }
+                        else -> sb.append(c)
+                    }
+                }
+                throw IllegalArgumentException("Unterminated string")
+            }
+
+            private fun parseLiteral(literal: String, value: Any?): Any? {
+                if (!src.startsWith(literal, pos)) {
+                    throw IllegalArgumentException("Expected '$literal' at $pos")
+                }
+                pos += literal.length
+                return value
+            }
+
+            private fun parseNumber(): Number {
+                val start = pos
+                if (src[pos] == '-') pos++
+                while (pos < src.length && src[pos] in '0'..'9') pos++
+                var isFloat = false
+                if (pos < src.length && src[pos] == '.') {
+                    isFloat = true
+                    pos++
+                    while (pos < src.length && src[pos] in '0'..'9') pos++
+                }
+                if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {
+                    isFloat = true
+                    pos++
+                    if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++
+                    while (pos < src.length && src[pos] in '0'..'9') pos++
+                }
+                val token = src.substring(start, pos)
+                return if (isFloat) token.toDouble() else token.toLong()
+            }
+
+            private fun skipWs() {
+                while (pos < src.length && src[pos] in charArrayOf(' ', '\t', '\n', '\r')) {
+                    pos++
+                }
+            }
         }
 
         fun parseSha256Sums(text: String, targetFileName: String): String? {

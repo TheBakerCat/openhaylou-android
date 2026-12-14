@@ -11,6 +11,7 @@ import org.openhaylou.android.data.DeviceRepository
 import org.openhaylou.android.domain.CustomEqPreset
 import org.openhaylou.android.domain.DeviceCapabilities
 import org.openhaylou.android.domain.FirmwareFlavor
+import org.openhaylou.android.domain.PhonBeaconInfo
 import org.openhaylou.android.domain.PhonCapabilities
 import org.openhaylou.android.domain.PeqFilterType
 import org.openhaylou.android.domain.PeqLayerKind
@@ -112,6 +113,57 @@ class StockAndPhonSeparationTest {
         )
         assertNull(engine.parsePhonAdvertisement(null, emptyList(), "Haylou S40"))
         assertNull(engine.parsePhonAdvertisement(null, emptyList(), "Phon-S40"))
+    }
+
+    @Test
+    fun genericPhonBoardsAreNotLabeledAsS40DuringDiscoveryOrCapabilityApply() {
+        assertFalse(
+            BluetoothTransportManager.isConfirmedS40PhonDevice(
+                modelId = 18,
+                rawName = "Phon-BR28",
+                phonBeacon = PhonBeaconInfo(modelId = 18, hasManufacturerBeacon = false),
+            )
+        )
+        assertFalse(
+            BluetoothTransportManager.isConfirmedS40PhonDevice(
+                modelId = 0,
+                rawName = null,
+                phonBeacon = PhonBeaconInfo(modelId = 0, hasManufacturerBeacon = false),
+            )
+        )
+        assertTrue(
+            BluetoothTransportManager.isConfirmedS40PhonDevice(
+                modelId = 18,
+                rawName = "Studio Cans",
+                phonBeacon = PhonBeaconInfo(modelId = 18, hasManufacturerBeacon = true),
+            )
+        )
+        assertTrue(
+            BluetoothTransportManager.isConfirmedS40PhonDevice(
+                modelId = 18,
+                rawName = "Phon-S40",
+                phonBeacon = PhonBeaconInfo(modelId = 18, hasManufacturerBeacon = false),
+            )
+        )
+
+        val engine = OpenHaylouCoreEngine()
+        val br28Caps = engine.applyPhonCapabilities(
+            base = DeviceCapabilities(),
+            ofCaps = PhonCapabilities(modelId = 0),
+            deviceName = "Phon-BR28",
+            modelName = "Phon Generic BR28",
+        )
+        assertEquals("Phon Generic BR28", br28Caps.marketingName)
+        assertEquals("GENERIC-BR28", br28Caps.modelCode)
+
+        val unknownCaps = engine.applyPhonCapabilities(
+            base = DeviceCapabilities(),
+            ofCaps = PhonCapabilities(modelId = 0),
+            deviceName = "Phon Device",
+            modelName = "",
+        )
+        assertEquals("Phon Device", unknownCaps.marketingName)
+        assertEquals("PHON", unknownCaps.modelCode)
     }
 
     @Test

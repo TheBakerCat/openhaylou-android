@@ -728,9 +728,16 @@ std::string serialize_phon_state_kv_from_snapshot(
     ss << "phon_state_rev=" << of_snap.state_revision << "\n";
     ss << "phon_pending=" << of_snap.pending_mutations << "\n";
     ss << "phon_rolled_back=" << (of_snap.last_mutation_rolled_back ? 1 : 0) << "\n";
-    const std::string active_name = (of_snap.has_device_name && !of_snap.device_name.empty())
-        ? sanitize_single_line(of_snap.device_name)
-        : std::string("Phon-S40");
+    std::string active_name;
+    if (of_snap.has_device_name && !of_snap.device_name.empty()) {
+        active_name = sanitize_single_line(of_snap.device_name);
+    } else if (of_snap.has_build_info && !of_snap.build_info.model_name.empty()) {
+        active_name = sanitize_single_line(of_snap.build_info.model_name);
+    } else if (ctx.simulated && ctx.model_id == phon::ModelId::S40) {
+        active_name = "Phon-S40";
+    } else {
+        active_name = "Phon Device";
+    }
     ss << "bt_name=" << active_name << "\n";
     ss << "fw_version="
        << static_cast<unsigned>(st.firmware_version[0]) << "."
@@ -790,6 +797,10 @@ std::string serialize_phon_state_kv_from_snapshot(
         : st.active_bank;
     ss << "phon_active_bank=" << static_cast<unsigned>(resolved_active_bank) << "\n";
     ss << "phon_has_build_info=" << (of_snap.has_build_info ? 1 : 0) << "\n";
+    const uint16_t resolved_model_id = ctx.phon_caps
+        ? ctx.phon_caps->model_id
+        : static_cast<uint16_t>(ctx.model_id);
+    ss << "phon_model_id=" << resolved_model_id << "\n";
     if (of_snap.has_build_info) {
         const auto& bi = of_snap.build_info;
         ss << "phon_build_major=" << static_cast<unsigned>(bi.major) << "\n";
@@ -2111,14 +2122,46 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeParsePhonAdvertise
         return env->NewStringUTF("");
     }
     const auto& info = *res.value;
-    const auto* prof = phon::DeviceRegistry::find_by_model(
-        info.matched_model.value_or(phon::ModelId::S40));
-    const uint16_t pid = prof ? prof->pid : 0x22;
+    auto contains_s40_ci = [](std::string_view hay) {
+        for (size_t i = 0; i + 2 < hay.size(); ++i) {
+            const char c0 = static_cast<char>(std::tolower(static_cast<unsigned char>(hay[i])));
+            const char c1 = hay[i + 1];
+            const char c2 = hay[i + 2];
+            if (c0 == 's' && c1 == '4' && c2 == '0') {
+                return true;
+            }
+        }
+        return false;
+    };
+    const bool s40_named = contains_s40_ci(local_name);
+    uint16_t resolved_model_id = info.model_id;
+    uint16_t pid = 0;
+    if (info.has_manufacturer_beacon) {
+        if (info.model_id != 0u && info.matched_model.has_value()) {
+            if (const auto* prof = phon::DeviceRegistry::find_by_model(*info.matched_model)) {
+                pid = prof->pid;
+            }
+        }
+    } else {
+        // UUID-only advertisement without 0x464F beacon: only classify as S40 when name matches S40.
+        if (s40_named) {
+            resolved_model_id = static_cast<uint16_t>(phon::ModelId::S40);
+            if (const auto* prof = phon::DeviceRegistry::find_by_model(phon::ModelId::S40)) {
+                pid = prof->pid;
+            } else {
+                pid = 0x22;
+            }
+        } else {
+            resolved_model_id = 0u;
+            pid = 0u;
+        }
+    }
     std::ostringstream ss;
     ss << "matched=1\n";
     ss << "beacon_version=" << static_cast<unsigned>(info.beacon_version) << "\n";
-    ss << "model_id=" << info.model_id << "\n";
+    ss << "model_id=" << resolved_model_id << "\n";
     ss << "pid=" << pid << "\n";
+    ss << "has_mfg_beacon=" << (info.has_manufacturer_beacon ? 1 : 0) << "\n";
     ss << "proto_version=" << static_cast<unsigned>(info.proto_version) << "\n";
     ss << "flags=" << static_cast<unsigned>(info.beacon_flags) << "\n";
     ss << "battery_pct=" << (info.battery_percent ? static_cast<int>(*info.battery_percent) : -1) << "\n";
@@ -2151,10 +2194,14 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeCreatePhonSession(
     env->GetJavaVM(&ctx->vm);
     ctx->is_phon = true;
     ctx->model_id = static_cast<phon::ModelId>(model_id);
-    if (const auto* prof = phon::DeviceRegistry::find_by_model(ctx->model_id)) {
-        ctx->pid = prof->pid;
+    if (model_id != 0) {
+        if (const auto* prof = phon::DeviceRegistry::find_by_model(ctx->model_id)) {
+            ctx->pid = prof->pid;
+        } else {
+            ctx->pid = 0;
+        }
     } else {
-        ctx->pid = 0x22;
+        ctx->pid = 0;
     }
     ctx->simulated = (simulated_device == JNI_TRUE);
 
