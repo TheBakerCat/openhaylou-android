@@ -1,25 +1,39 @@
-# OpenHaylou Android
+# OpenHaylou for Android
 
-Material 3 Expressive Android companion app for Haylou audio devices and [Phon](https://github.com/openhaylou) custom firmware, powered natively by `libphon`.
+[![build](https://img.shields.io/github/actions/workflow/status/thebakercat/openhaylou-android/ci.yml?style=flat-square&label=build)](https://github.com/TheBakerCat/openhaylou-android/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/thebakercat/openhaylou-android?style=flat-square&color=555)](https://github.com/TheBakerCat/openhaylou-android/releases)
+[![license](https://img.shields.io/badge/license-BSD--3--Clause-555?style=flat-square)](LICENSE)
+![Telegram](https://telegram-badge.vercel.app/api/telegram-badge?channelId=@thebakerc_at&style=flat-square)
+
+> [!NOTE]
+> Most of this codebase was written with AI. If you find this unacceptable and are experiencing butthurt, feel free to leave this repository and write your own absolutely true implementation.
+
+Android companion app for stock Haylou headphones/earbuds and devices running [phon-fw](https://github.com/TheBakerCat/phon-fw), built with Jetpack Compose on top of [libphon](https://github.com/TheBakerCat/libphon).
 
 ## Features
 
-- **Universal Stock Haylou Support**: Auto-discovery and Bluetooth Classic RFCOMM + JieLi RCSP `.ufw` OTA support across Haylou headphones, TWS earbuds, and open-ear models.
-- **Phon Firmware Integration (`deps/libphon`)**:
-  - 64-band Pro PEQ Studio with layer stacking, AutoEQ import, RBJ biquad evaluation, and conflated live RAM updates
-  - 48 kHz Psychoacoustics (Fletcher-Munson loudness, BS2B spatial crossfeed, tube warmth, sub-bass harmonics) and partitioned stereo Convolver (`.wav` / `.irs`)
-  - Smart ANC v2 Lab (Quiet Room, Wind, Hood, Anti-Shock, Hum Notch, Speak-to-Chat, Fit/Seal calibration)
-  - LE Audio Unicast, Auracast sink scanning/joining, Dual-Mode Multipoint, Fast Pair / Swift Pair, Find-My siren & offline beacons, and signed dual-bank `.phonota` OTA
-- **Material 3 Expressive (`MD3E`)**: `MaterialExpressiveTheme`, `MotionScheme.expressive()`, and Android 12+ Dynamic Color (`useDynamicColor = true`).
+- Stock Haylou devices: ANC/transparency modes, EQ presets and custom EQ, touch remapping (on supported TWS models), battery telemetry, and `.ufw` firmware updates.
+- Phon firmware: parametric EQ & AutoEQ import, convolver and psychoacoustics, Smart ANC, LE Audio / Auracast / multipoint settings, device logs and crash reports, bank switching, and signed `.phonota` OTA updates.
 
-## Building & Testing
+## Download
+
+Prebuilt builds are available on the [Releases](https://github.com/TheBakerCat/openhaylou-android/releases) page.
+
+## Build & test
+
+Requires Android SDK and NDK (`ANDROID_HOME`).
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/TheBakerCat/openhaylou-android.git
 cd openhaylou-android
-ANDROID_HOME=/path/to/android-sdk ./gradlew lintDebug testDebugUnitTest assembleDebug
+./gradlew lintDebug testDebugUnitTest assembleDebug
 ```
+
+## Related projects
+
+- Firmware: [phon-fw](https://github.com/TheBakerCat/phon-fw) · Library: [libphon](https://github.com/TheBakerCat/libphon)
+- Other platforms: [iOS / macOS](https://github.com/TheBakerCat/openhaylou-ios) · [Desktop](https://github.com/TheBakerCat/openhaylou-desktop)
 
 ## License
 
-Licensed under the [3-Clause BSD License](LICENSE). Copyright (c) 2026 Oleg Mishlanov.
+BSD-3-Clause. See [`LICENSE`](LICENSE).
