@@ -130,17 +130,18 @@ jobs:
           name: openhaylou-android-${{ steps.meta.outputs.version }}
           path: dist/*
 
+      - name: Extract release notes from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git tag -l --format='%(contents)' "${{ steps.meta.outputs.tag }}" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "## OpenHaylou Android ${{ steps.meta.outputs.tag }}" > release-notes.md
+          fi
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
-          body: |
-            ## OpenHaylou Android `${{ steps.meta.outputs.tag }}`
-
-            ### Artifacts
-            - `openhaylou-android-${{ steps.meta.outputs.version }}.apk` — Signed universal release APK (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
-            - `openhaylou-android-${{ steps.meta.outputs.version }}.aab` — Signed Android App Bundle.
-            - `openhaylou-android-${{ steps.meta.outputs.version }}-mapping.txt` — R8 ProGuard mapping file.
-            - `SHA256SUMS.txt` — SHA-256 checksums for all artifacts.
+          body_path: release-notes.md
+          generate_release_notes: false
