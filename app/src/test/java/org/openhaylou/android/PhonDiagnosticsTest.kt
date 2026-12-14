@@ -167,10 +167,10 @@ class PhonDiagnosticsTest {
             formatTimestamp = formatUtc,
         )
         assertEquals(4, entries.size)
-        // Newest first: runtime (tFetch), then tMid tie-broken by slotIndex (0, 1), then tOld (slot 2)
+        // Newest first: runtime (tFetch), then tMid tie-broken by descending append-only slotIndex (1, 0), then tOld (slot 2)
         assertEquals("Runtime device logs", entries[0].header)
-        assertTrue(entries[1].header.startsWith("Crash slot 0"))
-        assertTrue(entries[2].header.startsWith("Crash slot 1"))
+        assertTrue(entries[1].header.startsWith("Crash slot 1"))
+        assertTrue(entries[2].header.startsWith("Crash slot 0"))
         assertTrue(entries[3].header.startsWith("Crash slot 2"))
 
         val runtimeStandalone = formatDiagnosticsEntryText(entries[0])

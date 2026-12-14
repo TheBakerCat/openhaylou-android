@@ -462,8 +462,8 @@ internal fun buildDiagDisplayEntries(
     val comparator = if (newestFirst) {
         compareByDescending<DiagDisplayEntry> { it.sortTimestampMs }
             .thenBy { it.isCrash }
-            .thenBy { it.sortSlotIndex }
-            .thenBy { it.sortUptimeMs }
+            .thenByDescending { it.sortSlotIndex }
+            .thenByDescending { it.sortUptimeMs }
     } else {
         compareBy<DiagDisplayEntry> { it.sortTimestampMs }
             .thenByDescending { it.isCrash }
