@@ -6,14 +6,21 @@
 package org.openhaylou.android.data
 
 import android.content.Context
+import org.openhaylou.android.BuildConfig
 import org.openhaylou.android.bluetooth.BluetoothTransportManager
 import org.openhaylou.android.bluetooth.OpenHaylouConnectionService
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import org.openhaylou.android.core.AppReleaseInfo
+import org.openhaylou.android.core.FirmwareReleaseInfo
+import org.openhaylou.android.core.GitHubReleaseUpdater
 import org.openhaylou.android.core.OpenHaylouCoreEngine
 import org.openhaylou.android.core.OpenHaylouNativeBridge
 import org.openhaylou.android.core.OpenHaylouNativeCallbacks
 import org.openhaylou.android.core.OpenHaylouOtaLog
+import org.openhaylou.android.core.UpdateAvailabilityState
+import org.openhaylou.android.core.UpdateCheckInterval
+import org.openhaylou.android.core.UpdateInstallTarget
 import org.openhaylou.android.domain.AncDepth
 import org.openhaylou.android.domain.AncMode
 import org.openhaylou.android.domain.AutoEqParser
@@ -50,6 +57,7 @@ import org.openhaylou.android.domain.PeqFilterType
 import org.openhaylou.android.domain.PeqLayerKind
 import org.openhaylou.android.domain.PeqStudioState
 import org.openhaylou.android.domain.PeripheralsConfigState
+import org.openhaylou.android.domain.PhonDiagnosticsState
 import org.openhaylou.android.domain.ProPeqBand
 import org.openhaylou.android.domain.PsychoacousticsState
 import org.openhaylou.android.domain.SoundMarketPreset
@@ -97,6 +105,7 @@ class DeviceRepository(
     private val transportManager: BluetoothTransportManager,
     private val appContext: Context? = null,
     private val customEqBackingMap: MutableMap<String, String>? = null,
+    private val releaseUpdater: GitHubReleaseUpdater = GitHubReleaseUpdater(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val sessionMutex = Mutex()
@@ -167,6 +176,12 @@ class DeviceRepository(
     private val _crashDump = MutableStateFlow(CrashDumpSummary())
     val crashDump: StateFlow<CrashDumpSummary> = _crashDump.asStateFlow()
 
+    private val _diagnosticsState = MutableStateFlow(PhonDiagnosticsState())
+    val diagnosticsState: StateFlow<PhonDiagnosticsState> = _diagnosticsState.asStateFlow()
+
+    private val _updateState = MutableStateFlow(UpdateAvailabilityState())
+    val updateState: StateFlow<UpdateAvailabilityState> = _updateState.asStateFlow()
+
     // Race-free Latest-Wins Conflated transmitters (Channel.CONFLATED — zero lost wakeups & zero queue backlog)
     private data class PendingPeqTx(
         val preampDb: Float,
@@ -198,6 +213,12 @@ class DeviceRepository(
     private var autoSavePeqJob: Job? = null
     @Volatile
     private var phonAutoReconnectJob: Job? = null
+    @Volatile
+    private var checkedPhonFwThisSession = false
+    @Volatile
+    private var updateCheckJob: Job? = null
+    @Volatile
+    private var updateInstallJob: Job? = null
 
     // Per-domain monotonic guard timestamps (~450 ms window) preventing stale async callbacks from snapping UI backward
     private val lastTelemetryMutationNs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -575,6 +596,7 @@ class DeviceRepository(
 
     init {
         loadPersistedCustomPresets()
+        loadPersistedUpdateSettings()
 
         // Conflated latest-wins ANC mode switcher (prevents voice-prompt queue pileup & stale snapback on Stock Haylou)
         scope.launch {
@@ -762,11 +784,18 @@ class DeviceRepository(
         }
 
         scope.launch {
-            _demoModels.value = withContext(Dispatchers.IO) {
-                coreEngine.listSupportedDemoDevices()
+            _demoModels.value = if (BuildConfig.DEBUG) {
+                withContext(Dispatchers.IO) {
+                    coreEngine.listSupportedDemoDevices()
+                }
+            } else {
+                emptyList()
             }
             transportManager.refreshBondedDevices()
             transportManager.startPhonBleScan(5_000L)
+            if (appContext != null) {
+                maybeRunScheduledUpdateCheck()
+            }
         }
 
         scope.launch {
@@ -845,7 +874,8 @@ class DeviceRepository(
     }
 
     fun connectDefaultDemo() {
-        val target = _demoModels.value.firstOrNull() ?: DiscoveredDevice.DefaultSimulatedS40
+        if (!BuildConfig.DEBUG) return
+        val target = _demoModels.value.firstOrNull() ?: return
         connectToDevice(target)
     }
 
@@ -1046,6 +1076,9 @@ class DeviceRepository(
                             hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                             _connectionPhase.value = ConnectionPhase.Connected
                             probeSilentCrashDump(handle)
+                            if (appContext != null && !checkedPhonFwThisSession) {
+                                maybeCheckFirmwareUpdateOnConnect()
+                            }
                         } else if (sessionHandle == handle) {
                             sessionHandle = 0L
                             autoConnectingPhonId = null
@@ -1370,6 +1403,14 @@ class DeviceRepository(
 
     fun setGesture(side: EarSide, trigger: TouchTrigger, action: GestureAction) = runCoreCommand { h ->
         coreEngine.setGesture(h, side, trigger, action)
+    }
+
+    fun setTouchSleepMode(enabled: Boolean) {
+        markMutation(lastTelemetryMutationNs)
+        _telemetry.value = _telemetry.value.copy(touchSleepModeEnabled = enabled)
+        runCoreCommand { h ->
+            coreEngine.setTouchSleepMode(h, enabled)
+        }
     }
 
     fun setFindHeadsetRing(ringing: Boolean) = runCoreCommand { h ->
@@ -2299,7 +2340,18 @@ class DeviceRepository(
     }
 
     fun dismissCrashDump() {
+        val fp = _crashDump.value.fingerprint
+        if (fp.isNotBlank()) {
+            writeCustomEqPref(KEY_DISMISSED_CRASH_FINGERPRINT, fp)
+        }
         _crashDump.value = _crashDump.value.copy(dismissed = true)
+    }
+
+    internal fun applyCrashDumpReport(report: String) {
+        _crashDump.value = evaluateCrashDumpReport(
+            report = report,
+            dismissedFingerprint = readCustomEqPref(KEY_DISMISSED_CRASH_FINGERPRINT),
+        )
     }
 
     private fun probeSilentCrashDump(handle: Long) {
@@ -2318,18 +2370,293 @@ class DeviceRepository(
                 hydratePhonStatesFromKv(stateKv, fromAsyncCallback = true)
             }
             if (report.isNotBlank()) {
-                val crcValid = report.contains("crc_valid: true", ignoreCase = true) ||
-                    report.contains("CRC: VALID", ignoreCase = true)
-                _crashDump.value = CrashDumpSummary(
-                    present = true,
-                    dismissed = false,
-                    crcValid = crcValid,
-                    summary = if (crcValid) {
-                        "Silent recovery log captured (CRC verified)"
-                    } else {
-                        "Silent recovery log captured"
-                    },
-                    formattedReport = report,
+                applyCrashDumpReport(report)
+            }
+        }
+    }
+
+    fun switchPhonBank(targetBank: Int) {
+        if (targetBank != 1 && targetBank != 2) return
+        if (_otaState.value.isTransferActive) return
+        scope.launch {
+            val rc = sessionMutex.withLock {
+                val h = sessionHandle
+                if (h == 0L || _telemetry.value.firmwareFlavor != FirmwareFlavor.Phon) return@withLock 2
+                withContext(Dispatchers.IO) {
+                    coreEngine.switchPhonBank(h, targetBank)
+                }
+            }
+            if (rc == 0) {
+                _statusBanner.value = "Switching to Bank $targetBank…"
+            } else {
+                _statusBanner.value = "Couldn't switch to Bank $targetBank (code $rc)"
+            }
+        }
+    }
+
+    fun rebootPhonMaskromDfu() {
+        if (_otaState.value.isTransferActive) return
+        scope.launch {
+            val rc = sessionMutex.withLock {
+                val h = sessionHandle
+                if (h == 0L || _telemetry.value.firmwareFlavor != FirmwareFlavor.Phon) return@withLock 2
+                withContext(Dispatchers.IO) {
+                    coreEngine.rebootPhonMaskromDfu(h)
+                }
+            }
+            if (rc == 0) {
+                _statusBanner.value = "Headphones rebooting into USB DFU mode"
+            } else {
+                _statusBanner.value = "Couldn't reboot into USB DFU mode (code $rc)"
+            }
+        }
+    }
+
+    fun loadPhonDiagnostics() {
+        val h = sessionHandle
+        if (h == 0L || _telemetry.value.firmwareFlavor != FirmwareFlavor.Phon || _otaState.value.isTransferActive) {
+            return
+        }
+        _diagnosticsState.value = _diagnosticsState.value.copy(
+            isLoading = true,
+            crashError = null,
+            logsError = null,
+        )
+        scope.launch {
+            val (crashRes, logRes) = sessionMutex.withLock {
+                if (sessionHandle != h || _otaState.value.isTransferActive) {
+                    return@withLock Result.failure<List<org.openhaylou.android.domain.PhonCrashSlot>>(
+                        IllegalStateException("Busy")
+                    ) to Result.failure<String>(IllegalStateException("Busy"))
+                }
+                withContext(Dispatchers.IO) {
+                    val crashes = coreEngine.readAllPhonCrashDumps(h)
+                    val logs = coreEngine.readPhonDeviceLogs(h)
+                    crashes to logs
+                }
+            }
+            _diagnosticsState.value = PhonDiagnosticsState(
+                isLoading = false,
+                capturedAtMs = System.currentTimeMillis(),
+                crashSlots = crashRes.getOrDefault(emptyList()),
+                runtimeLogs = logRes.getOrDefault(""),
+                crashError = crashRes.exceptionOrNull()?.message,
+                logsError = logRes.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    private fun loadPersistedUpdateSettings() {
+        val interval = UpdateCheckInterval.fromStorageKey(readCustomEqPref(KEY_UPDATE_CHECK_INTERVAL))
+        val lastChecked = readCustomEqPref(KEY_LAST_UPDATE_CHECK_MS)?.toLongOrNull() ?: 0L
+        val dismissedPair = readCustomEqPref(KEY_DISMISSED_UPDATE_PAIR).orEmpty()
+        _updateState.value = _updateState.value.copy(
+            checkInterval = interval,
+            lastCheckedAtMs = lastChecked,
+            dismissedPairKey = dismissedPair,
+        )
+    }
+
+    fun setUpdateCheckInterval(interval: UpdateCheckInterval) {
+        writeCustomEqPref(KEY_UPDATE_CHECK_INTERVAL, interval.storageKey)
+        _updateState.value = _updateState.value.copy(checkInterval = interval)
+    }
+
+    fun skipCurrentUpdateVersion() {
+        val pair = _updateState.value.currentPairKey
+        if (pair.isBlank() || pair == "|") return
+        writeCustomEqPref(KEY_DISMISSED_UPDATE_PAIR, pair)
+        _updateState.value = _updateState.value.copy(dismissedPairKey = pair)
+    }
+
+    private fun maybeRunScheduledUpdateCheck() {
+        val state = _updateState.value
+        if (!shouldRunAutoUpdateCheck(state.checkInterval, state.lastCheckedAtMs, System.currentTimeMillis())) {
+            return
+        }
+        checkForUpdates(manual = false)
+    }
+
+    private fun maybeCheckFirmwareUpdateOnConnect() {
+        val interval = _updateState.value.checkInterval
+        if (interval == UpdateCheckInterval.Off || interval == UpdateCheckInterval.ManualOnly) return
+        checkedPhonFwThisSession = true
+        scope.launch(Dispatchers.IO) {
+            val tel = _telemetry.value
+            if (_connectionPhase.value != ConnectionPhase.Connected || tel.firmwareFlavor != FirmwareFlavor.Phon) {
+                return@launch
+            }
+            val fwRes = releaseUpdater.checkFirmwareUpdate(tel)
+            if (fwRes.isSuccess) {
+                _updateState.value = _updateState.value.copy(firmwareUpdate = fwRes.getOrNull())
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (!manual && !shouldRunAutoUpdateCheck(
+                _updateState.value.checkInterval,
+                _updateState.value.lastCheckedAtMs,
+                System.currentTimeMillis(),
+            )
+        ) {
+            return
+        }
+        if (updateCheckJob?.isActive == true) return
+        updateCheckJob = scope.launch(Dispatchers.IO) {
+            _updateState.value = _updateState.value.copy(isChecking = true, lastError = null)
+            val appRes = releaseUpdater.checkAppUpdate(BuildConfig.VERSION_NAME)
+            val tel = _telemetry.value
+            val checkFw = _connectionPhase.value == ConnectionPhase.Connected &&
+                tel.firmwareFlavor == FirmwareFlavor.Phon
+            val fwRes = if (checkFw) {
+                checkedPhonFwThisSession = true
+                releaseUpdater.checkFirmwareUpdate(tel)
+            } else {
+                Result.success<FirmwareReleaseInfo?>(null)
+            }
+            val now = System.currentTimeMillis()
+            writeCustomEqPref(KEY_LAST_UPDATE_CHECK_MS, now.toString())
+            val err = when {
+                !manual -> null
+                appRes.isFailure -> appRes.exceptionOrNull()?.message ?: "Failed to check app updates"
+                fwRes.isFailure -> fwRes.exceptionOrNull()?.message ?: "Failed to check firmware updates"
+                else -> null
+            }
+            _updateState.value = _updateState.value.copy(
+                isChecking = false,
+                lastCheckedAtMs = now,
+                lastError = err,
+                appUpdate = appRes.getOrElse { _updateState.value.appUpdate },
+                firmwareUpdate = if (checkFw) {
+                    fwRes.getOrElse { _updateState.value.firmwareUpdate }
+                } else {
+                    null
+                },
+            )
+        }
+    }
+
+    fun installSelectedUpdates(target: UpdateInstallTarget) {
+        if (updateInstallJob?.isActive == true || _otaState.value.isTransferActive) return
+        val snapshot = _updateState.value
+        val installFw = target == UpdateInstallTarget.FirmwareOnly || target == UpdateInstallTarget.Both
+        val installApp = target == UpdateInstallTarget.AppOnly || target == UpdateInstallTarget.Both
+        val fwRelease = if (installFw) snapshot.firmwareUpdate else null
+        val appRelease = if (installApp) snapshot.appUpdate else null
+        if (fwRelease == null && appRelease == null) return
+
+        updateInstallJob = scope.launch(Dispatchers.IO) {
+            try {
+                if (fwRelease != null) {
+                    if (_connectionPhase.value != ConnectionPhase.Connected ||
+                        _telemetry.value.firmwareFlavor != FirmwareFlavor.Phon
+                    ) {
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = "Connect your Phon headphones before installing firmware",
+                        )
+                        return@launch
+                    }
+                    val batteryPct = _telemetry.value.battery.primaryAvailablePercent ?: 0
+                    if (batteryPct < 50) {
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = "Charge your headphones to at least 50% before updating",
+                        )
+                        return@launch
+                    }
+                    _updateState.value = _updateState.value.copy(
+                        isInstalling = true,
+                        installStatus = "Downloading & verifying ${fwRelease.assetName}…",
+                        lastError = null,
+                    )
+                    val fwBytes = releaseUpdater.downloadAndVerifyFirmware(fwRelease).getOrElse { err ->
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = err.message ?: "Firmware SHA-256 verification failed",
+                        )
+                        return@launch
+                    }
+                    val report = evaluateFirmwarePackage(
+                        fileName = fwRelease.assetName,
+                        bytes = fwBytes,
+                        activeFlavor = FirmwareFlavor.Phon,
+                        stockMarketingName = _capabilities.value.marketingName,
+                    )
+                    if (!report.isValid) {
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = report.userMessage,
+                        )
+                        return@launch
+                    }
+                    stagedUfwBytes = fwBytes
+                    _ufwReport.value = report
+                    _updateState.value = _updateState.value.copy(
+                        installStatus = "Installing ${fwRelease.tagName} on headphones…",
+                    )
+                    startOtaWorkflow(dryRunOnly = false)
+                    otaJob?.join()
+                    if (_otaState.value.phase != OtaPhase.Completed) {
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = _otaState.value.detail.ifBlank { "Firmware update did not complete" },
+                        )
+                        return@launch
+                    }
+                    _updateState.value = _updateState.value.copy(firmwareUpdate = null)
+                }
+
+                if (appRelease != null) {
+                    val ctx = appContext
+                    if (ctx == null) {
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = "Android application context unavailable",
+                        )
+                        return@launch
+                    }
+                    _updateState.value = _updateState.value.copy(
+                        isInstalling = true,
+                        installStatus = "Downloading ${appRelease.assetName}…",
+                        lastError = null,
+                    )
+                    val apkFile = releaseUpdater.downloadApkToCache(ctx, appRelease).getOrElse { err ->
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = err.message ?: "Failed to download APK",
+                        )
+                        return@launch
+                    }
+                    releaseUpdater.launchApkInstaller(ctx, apkFile).getOrElse { err ->
+                        _updateState.value = _updateState.value.copy(
+                            isInstalling = false,
+                            installStatus = "",
+                            lastError = err.message ?: "Couldn't launch package installer",
+                        )
+                        return@launch
+                    }
+                }
+
+                _updateState.value = _updateState.value.copy(
+                    isInstalling = false,
+                    installStatus = "",
+                    lastError = null,
+                )
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                _updateState.value = _updateState.value.copy(
+                    isInstalling = false,
+                    installStatus = "",
+                    lastError = t.message ?: "Update failed",
                 )
             }
         }
@@ -2339,6 +2666,47 @@ class DeviceRepository(
         private const val ASYNC_GUARD_WINDOW_NS = 450_000_000L
         private const val PREFS_PRO_EQ_NAME = "openhaylou_pro_eq_v1"
         private const val AUTO_SAVE_PEQ_DELAY_MS = 1_800L
+        private const val KEY_DISMISSED_CRASH_FINGERPRINT = "dismissed_crash_fingerprint"
+        private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_DISMISSED_UPDATE_PAIR = "dismissed_update_pair"
+
+        internal fun computeCrashFingerprint(report: String): String =
+            GitHubReleaseUpdater.sha256Hex(report.trim().toByteArray(Charsets.UTF_8))
+
+        internal fun evaluateCrashDumpReport(
+            report: String,
+            dismissedFingerprint: String?,
+        ): CrashDumpSummary {
+            if (report.isBlank()) return CrashDumpSummary()
+            val fp = computeCrashFingerprint(report)
+            val crcValid = report.contains("crc_valid: true", ignoreCase = true) ||
+                report.contains("CRC: VALID", ignoreCase = true)
+            return CrashDumpSummary(
+                present = true,
+                dismissed = (dismissedFingerprint == fp),
+                crcValid = crcValid,
+                summary = if (crcValid) {
+                    "Silent recovery log captured (CRC verified)"
+                } else {
+                    "Silent recovery log captured"
+                },
+                formattedReport = report,
+                fingerprint = fp,
+            )
+        }
+
+        internal fun shouldRunAutoUpdateCheck(
+            interval: UpdateCheckInterval,
+            lastCheckedAtMs: Long,
+            nowMs: Long,
+        ): Boolean {
+            val minElapsed = interval.minElapsedMs ?: return false
+            if (minElapsed > 0L && lastCheckedAtMs > 0L && (nowMs - lastCheckedAtMs) < minElapsed) {
+                return false
+            }
+            return true
+        }
 
         private val ISO_TEN_BAND_HZ = floatArrayOf(
             31.5f, 63f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f,
@@ -3016,6 +3384,10 @@ class DeviceRepository(
         otaCancelledByUser = true
         cancelPhonAutoReconnect()
         cancelAutoSaveProPeq()
+        updateCheckJob?.cancel()
+        updateCheckJob = null
+        updateInstallJob?.cancel()
+        updateInstallJob = null
         otaJob?.cancel()
         otaJob = null
         connectJob?.cancel()

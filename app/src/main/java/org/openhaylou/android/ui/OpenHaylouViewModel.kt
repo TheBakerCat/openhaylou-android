@@ -8,6 +8,10 @@ package org.openhaylou.android.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import org.openhaylou.android.BuildConfig
+import org.openhaylou.android.core.UpdateAvailabilityState
+import org.openhaylou.android.core.UpdateCheckInterval
+import org.openhaylou.android.core.UpdateInstallTarget
 import org.openhaylou.android.data.DeviceRepository
 import org.openhaylou.android.domain.AncDepth
 import org.openhaylou.android.domain.AncMode
@@ -35,6 +39,7 @@ import org.openhaylou.android.domain.PeqFilterType
 import org.openhaylou.android.domain.PeqLayerKind
 import org.openhaylou.android.domain.PeqStudioState
 import org.openhaylou.android.domain.PeripheralsConfigState
+import org.openhaylou.android.domain.PhonDiagnosticsState
 import org.openhaylou.android.domain.PsychoacousticsState
 import org.openhaylou.android.domain.SoundMarketPreset
 import org.openhaylou.android.domain.SpatialAudioMode
@@ -62,7 +67,7 @@ data class OpenHaylouUiState(
     val transportKind: TransportKind = TransportKind.None,
     val activeDevice: DiscoveredDevice? = null,
     val hardwareDevices: List<DiscoveredDevice> = emptyList(),
-    val demoModels: List<DiscoveredDevice> = listOf(DiscoveredDevice.DefaultSimulatedS40),
+    val demoModels: List<DiscoveredDevice> = if (BuildConfig.DEBUG) listOf(DiscoveredDevice.DefaultSimulatedS40) else emptyList(),
     val isScanning: Boolean = false,
     val capabilities: DeviceCapabilities = DeviceCapabilities(),
     val telemetry: DeviceTelemetryState = DeviceTelemetryState(),
@@ -81,6 +86,8 @@ data class OpenHaylouUiState(
     val pairingProtoState: PairingProtoState = PairingProtoState(),
     val findMyState: FindMyState = FindMyState(),
     val crashDump: CrashDumpSummary = CrashDumpSummary(),
+    val diagnosticsState: PhonDiagnosticsState = PhonDiagnosticsState(),
+    val updateState: UpdateAvailabilityState = UpdateAvailabilityState(),
 )
 
 class OpenHaylouViewModel(
@@ -128,7 +135,23 @@ class OpenHaylouViewModel(
             repository.peripherals,
             repository.crashDump,
         ) { studio, psy, conv, per, crash -> Quint(studio, psy, conv, per, crash) },
-    ) { connGroup, devGroup, fwGroup, ofGroup, studioGroup ->
+        combine(
+            repository.diagnosticsState,
+            repository.updateState,
+        ) { diag, upd -> Pair(diag, upd) },
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val connGroup = values[0] as Quad<OpenHaylouTab, ConnectionPhase, TransportKind, DiscoveredDevice?>
+        @Suppress("UNCHECKED_CAST")
+        val devGroup = values[1] as Quad<List<DiscoveredDevice>, List<DiscoveredDevice>, Boolean, DeviceCapabilities>
+        @Suppress("UNCHECKED_CAST")
+        val fwGroup = values[2] as Quint<DeviceTelemetryState, List<CustomEqPreset>, UfwValidationReport?, OtaUiState, String?>
+        @Suppress("UNCHECKED_CAST")
+        val ofGroup = values[3] as Pair<Triple<PhonCapabilities?, List<PhonAuracastSource>, Boolean>, Triple<MultipointState, PairingProtoState, FindMyState>>
+        @Suppress("UNCHECKED_CAST")
+        val studioGroup = values[4] as Quint<PeqStudioState, PsychoacousticsState, ConvolverState, PeripheralsConfigState, CrashDumpSummary>
+        @Suppress("UNCHECKED_CAST")
+        val diagUpdGroup = values[5] as Pair<PhonDiagnosticsState, UpdateAvailabilityState>
         OpenHaylouUiState(
             selectedTab = connGroup.first,
             connectionPhase = connGroup.second,
@@ -154,6 +177,8 @@ class OpenHaylouViewModel(
             convolver = studioGroup.third,
             peripherals = studioGroup.fourth,
             crashDump = studioGroup.fifth,
+            diagnosticsState = diagUpdGroup.first,
+            updateState = diagUpdGroup.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -173,7 +198,9 @@ class OpenHaylouViewModel(
 
     fun connectDevice(device: DiscoveredDevice) = repository.connectToDevice(device)
 
-    fun connectDefaultDemo() = repository.connectDefaultDemo()
+    fun connectDefaultDemo() {
+        if (BuildConfig.DEBUG) repository.connectDefaultDemo()
+    }
 
     fun disconnect() = repository.disconnect()
 
@@ -207,6 +234,8 @@ class OpenHaylouViewModel(
 
     fun setGesture(side: EarSide, trigger: TouchTrigger, action: GestureAction) =
         repository.setGesture(side, trigger, action)
+
+    fun setTouchSleepMode(enabled: Boolean) = repository.setTouchSleepMode(enabled)
 
     fun setFindRing(ringing: Boolean) = repository.setFindHeadsetRing(ringing)
 
@@ -289,6 +318,14 @@ class OpenHaylouViewModel(
     fun setFindMyBeaconKey(network: FindMyNetwork, keyOrNull: ByteArray?) =
         repository.setFindMyBeaconKey(network, keyOrNull)
     fun dismissCrashDump() = repository.dismissCrashDump()
+
+    fun switchPhonBank(targetBank: Int) = repository.switchPhonBank(targetBank)
+    fun rebootPhonMaskromDfu() = repository.rebootPhonMaskromDfu()
+    fun loadPhonDiagnostics() = repository.loadPhonDiagnostics()
+    fun setUpdateCheckInterval(interval: UpdateCheckInterval) = repository.setUpdateCheckInterval(interval)
+    fun checkForUpdates(manual: Boolean = true) = repository.checkForUpdates(manual)
+    fun skipCurrentUpdateVersion() = repository.skipCurrentUpdateVersion()
+    fun installSelectedUpdates(target: UpdateInstallTarget) = repository.installSelectedUpdates(target)
 
     private data class Quad<A, B, C, D>(
         val first: A,

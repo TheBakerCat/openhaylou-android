@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +25,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,16 +42,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import org.openhaylou.android.BuildConfig
+import org.openhaylou.android.core.UpdateAvailabilityState
+import org.openhaylou.android.core.UpdateCheckInterval
 import org.openhaylou.android.domain.DeviceCapabilities
 import org.openhaylou.android.domain.DeviceTelemetryState
+import org.openhaylou.android.domain.FirmwareFlavor
 import org.openhaylou.android.domain.OtaPhase
 import org.openhaylou.android.domain.OtaUiState
 import org.openhaylou.android.domain.UfwValidationReport
+import org.openhaylou.android.ui.components.CollapsibleSectionCard
 import org.openhaylou.android.ui.theme.OpenHaylouExpressiveMotion
 import org.openhaylou.android.ui.theme.OpenHaylouFigureStyles
 import org.openhaylou.android.ui.theme.OpenHaylouIcons
 import org.openhaylou.android.ui.theme.groupedCardShape
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FirmwareScreen(
     telemetry: DeviceTelemetryState,
@@ -58,10 +71,20 @@ fun FirmwareScreen(
     onRunDryPreflight: () -> Unit,
     onStartLiveOta: () -> Unit,
     onCancelOta: () -> Unit = {},
+    updateState: UpdateAvailabilityState = UpdateAvailabilityState(),
+    onSwitchPhonBank: (Int) -> Unit = {},
+    onRebootPhonMaskromDfu: () -> Unit = {},
+    onOpenDeviceLogs: () -> Unit = {},
+    onCheckUpdatesNow: () -> Unit = {},
+    onSelectUpdateInterval: (UpdateCheckInterval) -> Unit = {},
+    onOpenUpdateSheet: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showInstallConfirm by remember { mutableStateOf(false) }
+    var pendingSwitchBank by remember { mutableStateOf<Int?>(null) }
+    var showDfuConfirm by remember { mutableStateOf(false) }
 
+    val isPhon = telemetry.firmwareFlavor == FirmwareFlavor.Phon
     val batteryPct = telemetry.battery.primaryAvailablePercent ?: 0
     val batteryGateOk = batteryPct >= 50
     val singleHostGateOk = telemetry.connectedPeers.size <= 1
@@ -85,6 +108,13 @@ fun FirmwareScreen(
         else -> "Ready for update"
     }
 
+    val resolvedModelName = if (isPhon && telemetry.phonModelName.isNotBlank()) {
+        telemetry.phonModelName
+    } else {
+        capabilities.marketingName
+    }
+    val infoRowCount = if (isPhon) 3 else 2
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -93,7 +123,7 @@ fun FirmwareScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = groupedCardShape(0, 2),
+                shape = groupedCardShape(0, infoRowCount),
             ) {
                 Row(
                     modifier = Modifier
@@ -102,7 +132,10 @@ fun FirmwareScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
                         Icon(
                             imageVector = OpenHaylouIcons.FirmwareUpdate,
                             contentDescription = null,
@@ -124,9 +157,10 @@ fun FirmwareScreen(
                         }
                     }
 
+                    Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = telemetry.firmwareVersion,
-                        style = MaterialTheme.typography.titleMedium,
+                        text = telemetry.resolvedFirmwareVersionDisplay,
+                        style = OpenHaylouFigureStyles.BandReadout,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
@@ -135,7 +169,7 @@ fun FirmwareScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = groupedCardShape(1, 2),
+                shape = groupedCardShape(1, infoRowCount),
             ) {
                 Row(
                     modifier = Modifier
@@ -150,10 +184,41 @@ fun FirmwareScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = capabilities.marketingName,
+                        text = resolvedModelName,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+
+            if (isPhon) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = groupedCardShape(2, infoRowCount),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Active bank",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (telemetry.phonActiveBank in 1..2) {
+                                "Bank ${telemetry.phonActiveBank}"
+                            } else {
+                                "Unknown"
+                            },
+                            style = OpenHaylouFigureStyles.BandReadout,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -355,6 +420,267 @@ fun FirmwareScreen(
                 }
             }
         }
+
+        if (isPhon) {
+            CollapsibleSectionCard(
+                title = "Recovery & Diagnostics",
+                subtitle = "Firmware banks, USB DFU recovery & device logs",
+                statusBadge = if (telemetry.phonActiveBank in 1..2) "Bank ${telemetry.phonActiveBank}" else null,
+                statusActive = false,
+                initiallyExpanded = false,
+            ) {
+                if (telemetry.phonHasBuildInfo) {
+                    val b1Desc = if (telemetry.phonBank1Valid) {
+                        "Valid (seq ${telemetry.phonBank1Seq})"
+                    } else {
+                        "Invalid"
+                    }
+                    val b2Desc = if (telemetry.phonBank2Valid) {
+                        "Valid (seq ${telemetry.phonBank2Seq})"
+                    } else {
+                        "Invalid"
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "Bank 1: $b1Desc",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Bank 2: $b2Desc",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                val canSwitchB1 = !otaState.isTransferActive &&
+                    capabilities.supportsBankSwitch &&
+                    telemetry.phonActiveBank != 1 &&
+                    (!telemetry.phonHasBuildInfo || telemetry.phonBank1Valid)
+                val canSwitchB2 = !otaState.isTransferActive &&
+                    capabilities.supportsBankSwitch &&
+                    telemetry.phonActiveBank != 2 &&
+                    (!telemetry.phonHasBuildInfo || telemetry.phonBank2Valid)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { pendingSwitchBank = 1 },
+                        enabled = canSwitchB1,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (telemetry.phonActiveBank == 1) "Bank 1 (active)" else "Boot Bank 1",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { pendingSwitchBank = 2 },
+                        enabled = canSwitchB2,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (telemetry.phonActiveBank == 2) "Bank 2 (active)" else "Boot Bank 2",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { showDfuConfirm = true },
+                        enabled = !otaState.isTransferActive,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Reboot to USB DFU", style = MaterialTheme.typography.labelLarge)
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenDeviceLogs,
+                        enabled = !otaState.isTransferActive,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Device logs", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.large,
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App & firmware updates",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "OpenHaylou v${BuildConfig.VERSION_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (updateState.hasAnyUpdate) {
+                            Button(
+                                onClick = onOpenUpdateSheet,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text("Update", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onCheckUpdatesNow,
+                            enabled = !updateState.isChecking && !updateState.isInstalling,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (updateState.isChecking) "Checking…" else "Check now",
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Automatic check schedule",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    UpdateCheckInterval.entries.forEach { interval ->
+                        FilterChip(
+                            selected = updateState.checkInterval == interval,
+                            onClick = { onSelectUpdateInterval(interval) },
+                            label = { Text(interval.label) },
+                            shape = CircleShape,
+                        )
+                    }
+                }
+
+                val lastCheckText = remember(updateState.lastCheckedAtMs) {
+                    if (updateState.lastCheckedAtMs > 0L) {
+                        val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.US)
+                        "Last checked ${fmt.format(Date(updateState.lastCheckedAtMs))}"
+                    } else {
+                        "Not checked yet"
+                    }
+                }
+                val statusMessage = when {
+                    updateState.lastError != null -> updateState.lastError
+                    updateState.hasAnyUpdate -> buildString {
+                        updateState.firmwareUpdate?.let { append("Firmware ${it.tagName} available") }
+                        if (updateState.firmwareUpdate != null && updateState.appUpdate != null) append(" · ")
+                        updateState.appUpdate?.let { append("App ${it.tagName} available") }
+                    }
+                    else -> lastCheckText
+                }
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (updateState.lastError != null) {
+                        MaterialTheme.colorScheme.error
+                    } else if (updateState.hasAnyUpdate) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+        }
+    }
+
+    pendingSwitchBank?.let { targetBank ->
+        AlertDialog(
+            onDismissRequest = { pendingSwitchBank = null },
+            title = { Text("Boot into Bank $targetBank?") },
+            text = {
+                Text(
+                    text = "Your headphones will restart into firmware Bank $targetBank and temporarily disconnect.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingSwitchBank = null
+                        onSwitchPhonBank(targetBank)
+                    }
+                ) {
+                    Text("Switch bank")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSwitchBank = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showDfuConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDfuConfirm = false },
+            title = { Text("Reboot to USB DFU?") },
+            text = {
+                Text(
+                    text = "Bluetooth will disconnect and the headphones will enter USB maskrom recovery mode until power-cycled or flashed over USB.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDfuConfirm = false
+                        onRebootPhonMaskromDfu()
+                    }
+                ) {
+                    Text("Reboot", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDfuConfirm = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showInstallConfirm && ufwReport != null) {

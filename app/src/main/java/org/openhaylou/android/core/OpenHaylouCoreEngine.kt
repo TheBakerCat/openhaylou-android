@@ -5,6 +5,7 @@
 
 package org.openhaylou.android.core
 
+import org.openhaylou.android.BuildConfig
 import org.openhaylou.android.domain.AncDepth
 import org.openhaylou.android.domain.AncMode
 import org.openhaylou.android.domain.BatteryTelemetry
@@ -24,6 +25,7 @@ import org.openhaylou.android.domain.PhonAuracastSource
 import org.openhaylou.android.domain.PhonBeaconInfo
 import org.openhaylou.android.domain.PhonCapabilities
 import org.openhaylou.android.domain.PhonCodec
+import org.openhaylou.android.domain.PhonCrashSlot
 import org.openhaylou.android.domain.PhonCueConfig
 import org.openhaylou.android.domain.PhonFitCalibAction
 import org.openhaylou.android.domain.PhonFitCalibResult
@@ -53,6 +55,7 @@ class OpenHaylouCoreEngine {
     fun coreVersion(): String = OpenHaylouNativeBridge.nativeCoreVersion()
 
     fun listSupportedDemoDevices(): List<DiscoveredDevice> {
+        if (!BuildConfig.DEBUG) return emptyList()
         val raw = OpenHaylouNativeBridge.nativeListSupportedModels()
         if (raw.isBlank()) {
             return listOf(DiscoveredDevice.DefaultSimulatedS40)
@@ -197,6 +200,7 @@ class OpenHaylouCoreEngine {
             supportsGameMode = kv.bool("supports_game_mode", true),
             supportsMultipoint = kv.bool("supports_multipoint", false),
             supportsTouchGestures = kv.bool("supports_touch_gestures", true),
+            supportsTouchSleepMode = kv.bool("supports_touch_sleep_mode", false),
             supportsFindRing = kv.bool("supports_find_ring", true),
             supportsRename = kv.bool("supports_rename", true),
             supportsAutoOff = kv.bool("supports_auto_off", false),
@@ -261,6 +265,7 @@ class OpenHaylouCoreEngine {
             supportsGameMode = false,
             supportsMultipoint = false,
             supportsTouchGestures = false,
+            supportsTouchSleepMode = false,
             supportsFindRing = false,
             supportsRename = ofCaps.supportsDeviceRename,
             supportsAutoOff = false,
@@ -282,6 +287,9 @@ class OpenHaylouCoreEngine {
             supportsHumNotchTracker = ofCaps.supportsHumNotchTracker,
             supportsSpeakToChat = ofCaps.supportsSpeakToChat,
             supportsTransparencyProfiles = ofCaps.supportsTransparencyProfiles,
+            supportsBuildInfo = ofCaps.supportsBuildInfo,
+            supportsBankSwitch = ofCaps.supportsBankSwitch,
+            supportsDeviceLogs = ofCaps.supportsDeviceLogs,
         )
 
     fun setPhonAudioMode(handle: Long, mode: PhonAudioMode): Boolean =
@@ -447,6 +455,9 @@ class OpenHaylouCoreEngine {
             action.wireAction,
         ) == 0
 
+    fun setTouchSleepMode(handle: Long, enabled: Boolean): Boolean =
+        handle != 0L && OpenHaylouNativeBridge.nativeSetTouchSleepMode(handle, enabled) == 0
+
     fun setFindRing(handle: Long, ringing: Boolean): Boolean =
         handle != 0L && OpenHaylouNativeBridge.nativeSetFindHeadsetRing(handle, ringing) == 0
 
@@ -558,9 +569,9 @@ class OpenHaylouCoreEngine {
                     }
                 }
             }
-        }.ifEmpty { DeviceTelemetryState.defaultGestures() }
+        }
 
-        val rawFw = (kv["fw_version"] ?: "1.0.3.0").removePrefix("v").removePrefix("V")
+        val rawFw = (kv["fw_version"] ?: "").removePrefix("v").removePrefix("V").trim()
         val flavor = if (kv["firmware_flavor"] == "phon") FirmwareFlavor.Phon else FirmwareFlavor.StockHaylou
         val audioModeWire = kv["phon_audio_mode"]?.toIntOrNull() ?: 0
         val audioMode = PhonAudioMode.entries.firstOrNull { it.wireCode == audioModeWire }
@@ -595,6 +606,7 @@ class OpenHaylouCoreEngine {
             multipointEnabled = kv.bool("multipoint", false),
             connectedPeers = peers,
             gestures = gestures,
+            touchSleepModeEnabled = kv.bool("touch_sleep_mode", false),
             isRingingHeadset = kv.bool("ringing", false),
             wearDetectionEnabled = kv.bool("wear_detection", true),
             autoOffMinutes = kv["auto_off_min"]?.toIntOrNull() ?: 30,
@@ -610,6 +622,18 @@ class OpenHaylouCoreEngine {
             ),
             phonFactoryCompEnabled = kv.bool("phon_factory_comp", true),
             phonActiveBank = kv["phon_active_bank"]?.toIntOrNull() ?: 1,
+            phonHasBuildInfo = kv.bool("phon_has_build_info", false),
+            phonBuildMajor = kv["phon_build_major"]?.toIntOrNull() ?: 0,
+            phonBuildMinor = kv["phon_build_minor"]?.toIntOrNull() ?: 0,
+            phonBuildPatch = kv["phon_build_patch"]?.toIntOrNull() ?: 0,
+            phonBuildStr = kv["phon_build_str"] ?: "",
+            phonBuildIsRelease = kv.bool("phon_build_is_release", false),
+            phonBuildIsDirty = kv.bool("phon_build_is_dirty", false),
+            phonModelName = kv["phon_model_name"] ?: "",
+            phonBank1Valid = kv.bool("phon_bank1_valid", false),
+            phonBank2Valid = kv.bool("phon_bank2_valid", false),
+            phonBank1Seq = kv["phon_bank1_seq"]?.toIntOrNull() ?: 0,
+            phonBank2Seq = kv["phon_bank2_seq"]?.toIntOrNull() ?: 0,
             phonBatteryMv = kv["phon_battery_mv"]?.toIntOrNull() ?: 0,
             phonAuracastState = kv["phon_auracast_state"]?.toIntOrNull() ?: 0,
             phonBroadcastId = kv["phon_broadcast_id"]?.toLongOrNull() ?: 0L,
@@ -829,6 +853,73 @@ class OpenHaylouCoreEngine {
 
     fun readPhonCrashDumpReport(handle: Long): String =
         OpenHaylouNativeBridge.nativeReadPhonCrashDumpReport(handle)
+
+    fun switchPhonBank(handle: Long, targetBank: Int): Int {
+        if (handle == 0L) return 2
+        return OpenHaylouNativeBridge.nativeSwitchPhonBank(handle, targetBank)
+    }
+
+    fun rebootPhonMaskromDfu(handle: Long): Int {
+        if (handle == 0L) return 2
+        return OpenHaylouNativeBridge.nativeRebootPhonMaskromDfu(handle)
+    }
+
+    fun readPhonDeviceLogs(handle: Long): Result<String> {
+        if (handle == 0L) return Result.failure(IllegalStateException("Not connected"))
+        val raw = OpenHaylouNativeBridge.nativeReadPhonDeviceLogs(handle)
+        val kv = parseKv(raw)
+        if (!kv.bool("ok", false)) {
+            return Result.failure(IllegalStateException(kv["error"] ?: "Failed to read device logs"))
+        }
+        return Result.success(unescapeKvMultiline(kv["logs"].orEmpty()))
+    }
+
+    fun readAllPhonCrashDumps(handle: Long): Result<List<PhonCrashSlot>> {
+        if (handle == 0L) return Result.failure(IllegalStateException("Not connected"))
+        val raw = OpenHaylouNativeBridge.nativeReadAllPhonCrashDumps(handle)
+        val kv = parseKv(raw)
+        if (!kv.bool("ok", false)) {
+            return Result.failure(IllegalStateException(kv["error"] ?: "Failed to read crash dumps"))
+        }
+        val count = (kv["count"]?.toIntOrNull() ?: 0).coerceIn(0, 32)
+        val slots = buildList {
+            for (i in 0 until count) {
+                val prefix = "slot.$i."
+                add(
+                    PhonCrashSlot(
+                        slotIndex = kv["${prefix}index"]?.toIntOrNull() ?: i,
+                        bank = kv["${prefix}bank"]?.toIntOrNull() ?: 0,
+                        uptimeMs = kv["${prefix}uptime_ms"]?.toLongOrNull() ?: 0L,
+                        crc16 = kv["${prefix}crc16"] ?: "0x0000",
+                        crcValid = kv.bool("${prefix}crc_valid", false),
+                        reason = kv["${prefix}reason"] ?: "",
+                        logTail = unescapeKvMultiline(kv["${prefix}log_tail"].orEmpty()),
+                        formatted = unescapeKvMultiline(kv["${prefix}formatted"].orEmpty()),
+                    )
+                )
+            }
+        }
+        return Result.success(slots)
+    }
+
+    private fun unescapeKvMultiline(raw: String): String {
+        if ('\\' !in raw) return raw
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (raw[i + 1]) {
+                    '\\' -> { sb.append('\\'); i += 2; continue }
+                    'n' -> { sb.append('\n'); i += 2; continue }
+                    'r' -> { sb.append('\r'); i += 2; continue }
+                }
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
+    }
 
     fun savePhonProPeqToFlash(handle: Long): Boolean =
         OpenHaylouNativeBridge.nativeSavePhonProPeqToFlash(handle) == 0

@@ -68,6 +68,8 @@ public final class OpenHaylouNativeBridge {
 
     public static native int nativeSetTouchGesture(long handle, int side, int trigger, int action);
 
+    public static native int nativeSetTouchSleepMode(long handle, boolean enabled);
+
     public static native int nativeSetFindHeadsetRing(long handle, boolean ringing);
 
     public static native int nativeRenameBluetooth(long handle, String newName);
@@ -188,6 +190,14 @@ public final class OpenHaylouNativeBridge {
     );
 
     public static native String nativeReadPhonCrashDumpReport(long handle);
+
+    public static native int nativeSwitchPhonBank(long handle, int targetBank);
+
+    public static native int nativeRebootPhonMaskromDfu(long handle);
+
+    public static native String nativeReadPhonDeviceLogs(long handle);
+
+    public static native String nativeReadAllPhonCrashDumps(long handle);
 
     public static native String nativeParseAutoEq(String rawText, int maxSections);
 

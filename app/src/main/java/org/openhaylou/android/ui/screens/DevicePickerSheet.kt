@@ -40,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import org.openhaylou.android.BuildConfig
 import org.openhaylou.android.domain.ConnectionPhase
 import org.openhaylou.android.domain.DiscoveredDevice
 import org.openhaylou.android.ui.components.heroIcon
@@ -238,30 +239,32 @@ fun DevicePickerSheet(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            if (BuildConfig.DEBUG && demoModels.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(24.dp))
 
-            Text(
-                text = "Try a demo model",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "Explore how controls adapt across headphones and wireless earbuds",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Try a demo model",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Explore how controls adapt across headphones and wireless earbuds",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
 
-            DemoModelGrid(
-                demoModels = demoModels,
-                activeDeviceId = activeDeviceId,
-                isConnected = connectionPhase == ConnectionPhase.Connected,
-                onSelect = { model ->
-                    onSelectDevice(model)
-                    onDismiss()
-                },
-            )
+                DemoModelGrid(
+                    demoModels = demoModels,
+                    activeDeviceId = activeDeviceId,
+                    isConnected = connectionPhase == ConnectionPhase.Connected,
+                    onSelect = { model ->
+                        onSelectDevice(model)
+                        onDismiss()
+                    },
+                )
+            }
         }
     }
 }

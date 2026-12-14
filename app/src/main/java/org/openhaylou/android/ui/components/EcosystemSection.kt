@@ -95,35 +95,30 @@ fun EcosystemSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // D1: Dual-Device Multipoint Card (MD3E tonal surface)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        // D1: Dual-Device Multipoint Card (MD3E collapsible card)
+        val connectedHostCount = multipoint.hosts.count { it.connected }
+        val mpBadge = when {
+            !multipoint.enabled -> "Off"
+            connectedHostCount > 0 -> "$connectedHostCount connected"
+            else -> "Active"
+        }
+        CollapsibleSectionCard(
+            title = "Dual-device multipoint",
+            subtitle = "Switch audio across two connected devices in one tap",
+            statusBadge = mpBadge,
+            statusActive = multipoint.enabled,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Dual-device multipoint",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Switch audio across two connected devices in one tap",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Enable multipoint",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Switch(
                         checked = multipoint.enabled,
                         onCheckedChange = { onSetMultipointConfig(it, multipoint.policy) },
@@ -241,27 +236,17 @@ fun EcosystemSection(
                         }
                     }
                 }
-            }
         }
 
         // D2: Microsoft Swift Pair & Google Fast Pair Developer Card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        val pairActive = pairingProto.swiftPairEnabled || pairingProto.fastPairEnabled
+        CollapsibleSectionCard(
+            title = "Fast Pair & Swift Pair",
+            subtitle = "Windows Swift Pair and Google Fast Pair beacons",
+            statusBadge = if (pairActive) "Active" else "Off",
+            statusActive = pairActive,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Fast Pair & Swift Pair",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -539,27 +524,22 @@ fun EcosystemSection(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
-            }
         }
 
         // D3: Find-My High-Volume Siren & Offline Beacons Card
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        val findMyActive = findMy.sirenActive || findMy.appleHaystackEnabled || findMy.googleFmdnEnabled
+        val findMyBadge = when {
+            findMy.sirenActive -> "Siren active"
+            findMyActive -> "Active"
+            else -> "Off"
+        }
+        CollapsibleSectionCard(
+            title = "Find-My & offline beacons",
+            subtitle = "Audio locator siren and offline finder beacons",
+            statusBadge = findMyBadge,
+            statusActive = findMyActive,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Find-My & offline beacons",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
                 var draftSirenVol by remember(findMy.sirenVolumePct) {
                     mutableStateOf(findMy.sirenVolumePct.coerceIn(10, 100))
                 }
@@ -795,7 +775,6 @@ fun EcosystemSection(
                         onSetFindMyBeaconKey(FindMyNetwork.GoogleFmdn, null)
                     },
                 )
-            }
         }
     }
 }

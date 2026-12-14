@@ -71,20 +71,26 @@ fun SmartAncLabSection(
         draftFitMaxDb = (fitResult.maxBoostDbX10.coerceIn(10, 60)) / 10f
     }
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val effFfPct = (telemetry.effFfQ14 * 100.0 / 16384.0).roundToInt()
+    val effFbPct = (telemetry.effFbQ14 * 100.0 / 16384.0).roundToInt()
+    val labActive = draftCfg.antiShockEnabled ||
+        draftCfg.humEnabled ||
+        draftCfg.speakToChatEnabled ||
+        draftCfg.quietRoomMode == PhonQuietRoomMode.ManualGeek
+
+    CollapsibleSectionCard(
+        title = "Smart ANC Lab",
+        subtitle = "FF $effFfPct% · FB $effFbPct% · LF ${telemetry.ambientLfDb} dB",
+        statusBadge = if (labActive) "Active" else draftCfg.quietRoomMode.label,
+        statusActive = labActive,
+        initiallyExpanded = false,
+        modifier = modifier,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Smart ANC Lab",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
             TextButton(onClick = onRefreshTelemetry) {
                 Text("Refresh telemetry")
             }
@@ -558,7 +564,7 @@ fun SmartAncLabSection(
 private fun LabCard(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         shape = RoundedCornerShape(20.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {

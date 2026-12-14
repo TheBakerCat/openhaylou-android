@@ -5,8 +5,13 @@
 
 package org.openhaylou.android.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,6 +59,7 @@ import org.openhaylou.android.domain.PeripheralsConfigState
 import org.openhaylou.android.domain.PsychoacousticsState
 import org.openhaylou.android.domain.SoundMarketPreset
 import org.openhaylou.android.domain.TargetEmulationPreset
+import org.openhaylou.android.ui.components.CollapsibleSectionCard
 import org.openhaylou.android.ui.components.EqResponseCanvas
 import org.openhaylou.android.ui.components.ProPeqStudioSection
 import org.openhaylou.android.ui.theme.OpenHaylouExpressiveMotion
@@ -151,39 +157,45 @@ fun SoundScreen(
             }
         }
 
-        if (isPhon && showProStudio) {
-            ProPeqStudioSection(
-                studio = peqStudio,
-                psychoacoustics = psychoacoustics,
-                convolver = convolver,
-                peripherals = peripherals,
-                onSelectBand = onSelectProBand,
-                onAddBand = onAddProBand,
-                onDragBand = onDragProBand,
-                onAdjustQ = onAdjustProQ,
-                onSetBandType = onSetProBandType,
-                onToggleBandEnabled = onToggleProBandEnabled,
-                onDeleteBand = onDeleteProBand,
-                onToggleSolo = onToggleProSolo,
-                onToggleLayer = onToggleProLayer,
-                onToggleAutoPreamp = onToggleProAutoPreamp,
-                onSetManualPreamp = onSetProManualPreamp,
-                onToggleBypass = onToggleProBypass,
-                onCommitRam = onCommitProRam,
-                onSaveFlash = onSaveProFlash,
-                onRevertSaved = onRevertProSaved,
-                onImportAutoEq = onImportAutoEq,
-                onApplyEmulation = onApplyEmulation,
-                onClearLayer = onClearProLayer,
-                onUpdatePsychoacoustics = onUpdatePsychoacoustics,
-                onUpdateConvolverParams = onUpdateConvolverParams,
-                onPickConvolverIrFile = onPickConvolverIrFile,
-                onClearConvolverIr = onClearConvolverIr,
-                onUpdatePeripherals = onUpdatePeripherals,
-            )
-            return@Column
-        }
-
+        AnimatedContent(
+            targetState = isPhon && showProStudio,
+            transitionSpec = {
+                fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+            },
+            label = "soundModeTransition",
+        ) { useProStudio ->
+            if (useProStudio) {
+                ProPeqStudioSection(
+                    studio = peqStudio,
+                    psychoacoustics = psychoacoustics,
+                    convolver = convolver,
+                    peripherals = peripherals,
+                    onSelectBand = onSelectProBand,
+                    onAddBand = onAddProBand,
+                    onDragBand = onDragProBand,
+                    onAdjustQ = onAdjustProQ,
+                    onSetBandType = onSetProBandType,
+                    onToggleBandEnabled = onToggleProBandEnabled,
+                    onDeleteBand = onDeleteProBand,
+                    onToggleSolo = onToggleProSolo,
+                    onToggleLayer = onToggleProLayer,
+                    onToggleAutoPreamp = onToggleProAutoPreamp,
+                    onSetManualPreamp = onSetProManualPreamp,
+                    onToggleBypass = onToggleProBypass,
+                    onCommitRam = onCommitProRam,
+                    onSaveFlash = onSaveProFlash,
+                    onRevertSaved = onRevertProSaved,
+                    onImportAutoEq = onImportAutoEq,
+                    onApplyEmulation = onApplyEmulation,
+                    onClearLayer = onClearProLayer,
+                    onUpdatePsychoacoustics = onUpdatePsychoacoustics,
+                    onUpdateConvolverParams = onUpdateConvolverParams,
+                    onPickConvolverIrFile = onPickConvolverIrFile,
+                    onClearConvolverIr = onClearConvolverIr,
+                    onUpdatePeripherals = onUpdatePeripherals,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (capabilities.supportsBuiltInEq) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -217,23 +229,20 @@ fun SoundScreen(
         }
 
         if (capabilities.supportsCustom10BandEq) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
+            val isCustomActive = telemetry.activeEqPreset == BuiltInEqPreset.Custom &&
+                telemetry.activeSoundMarketPreset == null
+            CollapsibleSectionCard(
+                title = "Custom equalizer",
+                subtitle = "10-band acoustic curve",
+                statusBadge = if (isCustomActive) "Active" else "Off",
+                statusActive = isCustomActive,
+                initiallyExpanded = isCustomActive || !capabilities.supportsBuiltInEq,
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Custom equalizer",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = {
@@ -258,8 +267,6 @@ fun SoundScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
                     EqResponseCanvas(
                         gainsDb = draftBands,
                         onBandChanged = { idx, db ->
@@ -272,13 +279,12 @@ fun SoundScreen(
                     )
 
                     if (savedCustomPresets.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Saved curves",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -322,24 +328,17 @@ fun SoundScreen(
                             }
                         }
                     }
-                }
             }
         }
 
         if (capabilities.supportsSoundMarket) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
+            CollapsibleSectionCard(
+                title = "More sound profiles",
+                subtitle = "Curated acoustic stage presets",
+                statusBadge = telemetry.activeSoundMarketPreset?.label ?: "Off",
+                statusActive = telemetry.activeSoundMarketPreset != null,
+                initiallyExpanded = telemetry.activeSoundMarketPreset != null,
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "More sound profiles",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SoundMarketPreset.entries.chunked(2).forEach { rowItems ->
                             Row(
@@ -383,7 +382,6 @@ fun SoundScreen(
                             }
                         }
                     }
-                }
             }
         }
 
@@ -432,6 +430,9 @@ fun SoundScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(20.dp),
                 )
+            }
+        }
+                }
             }
         }
     }

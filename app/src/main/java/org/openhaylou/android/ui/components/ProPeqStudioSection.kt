@@ -26,9 +26,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -61,6 +63,7 @@ import org.openhaylou.android.domain.PsychoacousticsState
 import org.openhaylou.android.domain.TargetEmulationPreset
 import org.openhaylou.android.ui.theme.OpenHaylouExpressiveMotion
 import org.openhaylou.android.ui.theme.OpenHaylouFigureStyles
+import org.openhaylou.android.ui.theme.OpenHaylouIcons
 import org.openhaylou.android.ui.theme.groupedCardShape
 import java.util.Locale
 import kotlin.math.log10
@@ -68,60 +71,75 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Non-intrusive Material 3 Expressive inline crash dump banner (`F3`) with 1-click export.
+ * Non-intrusive Material 3 Expressive inline crash dump banner (`F3`) with high-contrast error tokens.
  */
 @Composable
 fun CrashDumpBanner(
     crash: CrashDumpSummary,
     onDismiss: () -> Unit,
+    onViewLogs: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.tertiaryContainer,
+        color = MaterialTheme.colorScheme.errorContainer,
         shape = MaterialTheme.shapes.large,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onTertiaryContainer),
+            Icon(
+                imageVector = OpenHaylouIcons.AlertTriangle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.size(20.dp),
             )
             Text(
                 text = crash.summary,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f),
             )
             FilledTonalButton(
                 onClick = {
-                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, "Phon Silent Crash Report")
-                        putExtra(Intent.EXTRA_TEXT, crash.formattedReport)
+                    if (onViewLogs != null) {
+                        onViewLogs()
+                    } else {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Phon Silent Crash Report")
+                            putExtra(Intent.EXTRA_TEXT, crash.formattedReport)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Export crash report"))
+                        }
+                        onDismiss()
                     }
-                    runCatching {
-                        context.startActivity(Intent.createChooser(shareIntent, "Export crash report"))
-                    }
-                    onDismiss()
                 },
                 shape = CircleShape,
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 modifier = Modifier.height(34.dp),
             ) {
-                Text("Export", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = if (onViewLogs != null) "View logs" else "Export",
+                    style = MaterialTheme.typography.labelMedium,
+                )
             }
             TextButton(
                 onClick = onDismiss,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 modifier = Modifier.height(34.dp),
             ) {
@@ -450,36 +468,17 @@ fun ProPeqStudioSection(
             }
         }
 
-        // 2. AutoEQ & Target Emulation Card (MD3E grouped list)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        // 2. AutoEQ & Target Emulation Card (MD3E collapsible grouped list)
+        val autoEqBadge = studio.activeAutoEqName ?: studio.activeEmulationName ?: "Off"
+        val autoEqActive = studio.activeAutoEqName != null || studio.activeEmulationName != null
+        CollapsibleSectionCard(
+            title = "AutoEQ & target emulation",
+            subtitle = "ParametricEQ / Squiglink import and target curves",
+            statusBadge = autoEqBadge,
+            statusActive = autoEqActive,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "AutoEQ & target emulation",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    studio.activeAutoEqName?.let { name ->
-                        Text(
-                            text = name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalButton(
                         onClick = { showAutoEqDialog = true },
                         shape = CircleShape,
@@ -537,25 +536,21 @@ fun ProPeqStudioSection(
                         }
                     }
                 }
-            }
         }
 
-        // 3. Psychoacoustics Engine Card (C1-C3, native MD3E tonal card)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        // 3. Psychoacoustics Engine Card (C1-C3, native MD3E collapsible tonal card)
+        val psychoActive = psychoacoustics.fletcherMunsonEnabled ||
+            psychoacoustics.bs2bPreset != Bs2bPreset.Off ||
+            psychoacoustics.midSideWidthPct != 100 ||
+            psychoacoustics.warmTubeEnabled ||
+            psychoacoustics.psychoBassEnabled
+        CollapsibleSectionCard(
+            title = "Psychoacoustics",
+            subtitle = "Loudness contour, BS2B crossfeed & harmonics",
+            statusBadge = if (psychoActive) "Active" else "Off",
+            statusActive = psychoActive,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Psychoacoustics",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -698,40 +693,30 @@ fun ProPeqStudioSection(
                         },
                     )
                 }
-            }
         }
 
         // 4. Short 48 kHz Partitioned Stereo Convolver Card (C4, GATT 0x16, MD3E)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        CollapsibleSectionCard(
+            title = "Convolver (48 kHz IR)",
+            subtitle = if (convolver.loadedTaps > 0) {
+                "${convolver.loadedIrName ?: "Loaded IR"} · ${convolver.loadedTaps} taps"
+            } else {
+                "Built-in studio rooms or custom .wav / .irs (max 1024 taps)"
+            },
+            statusBadge = if (convolver.enabled) "Active" else "Off",
+            statusActive = convolver.enabled,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Convolver (48 kHz IR)",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = if (convolver.loadedTaps > 0) {
-                                "${convolver.loadedIrName ?: "Loaded IR"} · ${convolver.loadedTaps} taps"
-                            } else {
-                                "Built-in studio rooms or custom .wav / .irs (max 1024 taps)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Text(
+                        text = "Enable convolver",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
                     Switch(
                         checked = convolver.enabled,
                         onCheckedChange = { onUpdateConvolverParams(it, convolver.wetPct, convolver.gainDbX10) },
@@ -794,25 +779,19 @@ fun ProPeqStudioSection(
                         onUpdateConvolverParams(convolver.enabled, convolver.wetPct, (it * 10f).roundToInt())
                     },
                 )
-            }
         }
 
         // 5. Sensors, Palm-to-Transparency, Bi-Color LED & Auto-Sleep Card (GATT 0x20, MD3E)
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = MaterialTheme.shapes.large,
+        val sensorsActive = peripherals.palmTransparencyEnabled ||
+            peripherals.imuWearEnabled ||
+            peripherals.ledMode != LedIndicatorMode.OffSilent
+        CollapsibleSectionCard(
+            title = "Sensors, palm touch & LED",
+            subtitle = "Palm transparency, wear detection, status LED & sleep",
+            statusBadge = if (sensorsActive) "Active" else "Off",
+            statusActive = sensorsActive,
+            initiallyExpanded = false,
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(
-                    text = "Sensors, palm touch & LED",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1016,7 +995,6 @@ fun ProPeqStudioSection(
                         }
                     },
                 )
-            }
         }
     }
 

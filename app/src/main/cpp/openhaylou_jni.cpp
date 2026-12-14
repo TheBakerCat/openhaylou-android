@@ -91,6 +91,23 @@ std::string sanitize_single_line(std::string_view input) {
     return out;
 }
 
+std::string escape_kv_multiline(std::string_view input) {
+    std::string out;
+    out.reserve(input.size() + 16u);
+    for (char c : input) {
+        if (c == '\\') {
+            out += "\\\\";
+        } else if (c == '\n') {
+            out += "\\n";
+        } else if (c == '\r') {
+            out += "\\r";
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
 /* Convert arbitrary UTF-8 (incl. 4-byte emoji) to UTF-16 so ART CheckJNI NewStringUTF never aborts. */
 jstring new_jstring_utf8(JNIEnv* env, std::string_view utf8) {
     if (env == nullptr) return nullptr;
@@ -336,6 +353,7 @@ std::string serialize_cpp_state_kv(const phon::DeviceState& st) {
     ss << "wear_detection=" << (st.wear_detection_enabled ? 1 : 0) << "\n";
     ss << "auto_off_min=" << st.auto_off_minutes << "\n";
     ss << "ringing=" << ((st.find_my_ringing_left || st.find_my_ringing_right) ? 1 : 0) << "\n";
+    ss << "touch_sleep_mode=" << (st.touch_sleep_mode_enabled ? 1 : 0) << "\n";
 
     const size_t gest_n = std::min<size_t>(st.gestures.size(), 8u);
     for (size_t i = 0; i < gest_n; ++i) {
@@ -766,7 +784,26 @@ std::string serialize_phon_state_kv_from_snapshot(
     ss << "phon_codec=" << static_cast<unsigned>(st.codec) << "\n";
     ss << "phon_sample_rate_hz=" << static_cast<unsigned long>(st.sample_rate_hz) << "\n";
     ss << "phon_vbus_present=" << ((st.charging_flags & 0x02u) != 0u ? 1 : 0) << "\n";
-    ss << "phon_active_bank=" << static_cast<unsigned>(st.active_bank) << "\n";
+    const uint8_t resolved_active_bank = (of_snap.has_build_info &&
+        (of_snap.build_info.active_bank == 1u || of_snap.build_info.active_bank == 2u))
+        ? of_snap.build_info.active_bank
+        : st.active_bank;
+    ss << "phon_active_bank=" << static_cast<unsigned>(resolved_active_bank) << "\n";
+    ss << "phon_has_build_info=" << (of_snap.has_build_info ? 1 : 0) << "\n";
+    if (of_snap.has_build_info) {
+        const auto& bi = of_snap.build_info;
+        ss << "phon_build_major=" << static_cast<unsigned>(bi.major) << "\n";
+        ss << "phon_build_minor=" << static_cast<unsigned>(bi.minor) << "\n";
+        ss << "phon_build_patch=" << static_cast<unsigned>(bi.patch) << "\n";
+        ss << "phon_build_is_release=" << (bi.is_release ? 1 : 0) << "\n";
+        ss << "phon_build_is_dirty=" << (bi.is_dirty ? 1 : 0) << "\n";
+        ss << "phon_bank1_valid=" << (bi.bank1_valid ? 1 : 0) << "\n";
+        ss << "phon_bank2_valid=" << (bi.bank2_valid ? 1 : 0) << "\n";
+        ss << "phon_bank1_seq=" << static_cast<unsigned>(bi.bank1_seq) << "\n";
+        ss << "phon_bank2_seq=" << static_cast<unsigned>(bi.bank2_seq) << "\n";
+        ss << "phon_build_str=" << sanitize_single_line(bi.version_string) << "\n";
+        ss << "phon_model_name=" << sanitize_single_line(bi.model_name) << "\n";
+    }
     ss << "phon_battery_mv=" << static_cast<unsigned>(st.battery_mv) << "\n";
     ss << "phon_auracast_state=" << static_cast<unsigned>(st.auracast_state) << "\n";
     ss << "phon_broadcast_id=" << static_cast<unsigned long>(st.broadcast_id) << "\n";
@@ -1211,6 +1248,7 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeGetModelCapabiliti
     ss << "supports_game_mode=" << (cap.supports_game_mode ? 1 : 0) << "\n";
     ss << "supports_multipoint=" << (cap.supports_multipoint ? 1 : 0) << "\n";
     ss << "supports_touch_gestures=" << (cap.supports_touch_gestures ? 1 : 0) << "\n";
+    ss << "supports_touch_sleep_mode=" << (cap.supports_touch_sleep_mode ? 1 : 0) << "\n";
     ss << "supports_find_ring=" << (cap.supports_find_device ? 1 : 0) << "\n";
     ss << "supports_rename=" << (cap.supports_bluetooth_rename ? 1 : 0) << "\n";
     ss << "supports_auto_off=" << (cap.supports_auto_off_timer ? 1 : 0) << "\n";
@@ -1729,6 +1767,18 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeSetTouchGesture(
     mapping.trigger = static_cast<phon::TouchGestureTrigger>(trigger);
     mapping.action = static_cast<phon::TouchGestureAction>(action);
     return static_cast<jint>(ctx->client->set_touch_gesture(mapping).error.code);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeSetTouchSleepMode(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jboolean enabled
+) {
+    auto ctx = find_session(handle);
+    if (ctx == nullptr || ctx->client == nullptr) return PHON_ERR_INVALID_ARG;
+    return static_cast<jint>(ctx->client->set_touch_sleep_mode(enabled == JNI_TRUE).error.code);
 }
 
 JNIEXPORT jint JNICALL
@@ -2816,6 +2866,90 @@ JNIEXPORT jstring JNICALL Java_org_openhaylou_android_core_OpenHaylouNativeBridg
     }
     const std::string report = phon::format_crash_dump_report(*res.value, false);
     return new_jstring_utf8(env, report);
+}
+
+JNIEXPORT jint JNICALL Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeSwitchPhonBank(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jint target_bank
+) {
+    auto ctx = find_session(handle);
+    if (ctx == nullptr || !ctx->is_phon || ctx->phon_client == nullptr) {
+        return PHON_ERR_INVALID_ARG;
+    }
+    const auto res = ctx->phon_client->switch_bank(static_cast<uint8_t>(target_bank));
+    return static_cast<jint>(res.error.code);
+}
+
+JNIEXPORT jint JNICALL Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeRebootPhonMaskromDfu(
+    JNIEnv*,
+    jclass,
+    jlong handle
+) {
+    auto ctx = find_session(handle);
+    if (ctx == nullptr || !ctx->is_phon || ctx->phon_client == nullptr) {
+        return PHON_ERR_INVALID_ARG;
+    }
+    const auto res = ctx->phon_client->reboot_maskrom_dfu();
+    return static_cast<jint>(res.error.code);
+}
+
+JNIEXPORT jstring JNICALL Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeReadPhonDeviceLogs(
+    JNIEnv* env,
+    jclass,
+    jlong handle
+) {
+    auto ctx = find_session(handle);
+    if (ctx == nullptr || !ctx->is_phon || ctx->phon_client == nullptr) {
+        return new_jstring_utf8(env, "ok=0\nerror=Not connected\n");
+    }
+    const auto res = ctx->phon_client->read_device_logs(4000);
+    if (!res.ok()) {
+        std::ostringstream ss;
+        ss << "ok=0\nerror="
+           << sanitize_single_line(res.error.message.empty() ? "Failed to read device logs" : res.error.message)
+           << "\n";
+        return new_jstring_utf8(env, ss.str());
+    }
+    std::ostringstream ss;
+    ss << "ok=1\nlogs=" << escape_kv_multiline(*res.value) << "\n";
+    return new_jstring_utf8(env, ss.str());
+}
+
+JNIEXPORT jstring JNICALL Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeReadAllPhonCrashDumps(
+    JNIEnv* env,
+    jclass,
+    jlong handle
+) {
+    auto ctx = find_session(handle);
+    if (ctx == nullptr || !ctx->is_phon || ctx->phon_client == nullptr) {
+        return new_jstring_utf8(env, "ok=0\nerror=Not connected\n");
+    }
+    const auto res = ctx->phon_client->read_all_crash_dumps(4000);
+    if (!res.ok()) {
+        std::ostringstream ss;
+        ss << "ok=0\nerror="
+           << sanitize_single_line(res.error.message.empty() ? "Failed to read crash dumps" : res.error.message)
+           << "\n";
+        return new_jstring_utf8(env, ss.str());
+    }
+    const auto& slots = *res.value;
+    std::ostringstream ss;
+    ss.imbue(std::locale::classic());
+    ss << "ok=1\ncount=" << slots.size() << "\n";
+    for (size_t i = 0; i < slots.size(); ++i) {
+        const auto& s = slots[i];
+        ss << "slot." << i << ".index=" << static_cast<unsigned>(s.slot_index) << "\n";
+        ss << "slot." << i << ".bank=" << static_cast<unsigned>(s.bank) << "\n";
+        ss << "slot." << i << ".uptime_ms=" << static_cast<unsigned long>(s.uptime_ms) << "\n";
+        ss << "slot." << i << ".crc16=" << format_hex16(s.crc16) << "\n";
+        ss << "slot." << i << ".crc_valid=" << (s.crc_valid ? 1 : 0) << "\n";
+        ss << "slot." << i << ".reason=" << sanitize_single_line(s.reason) << "\n";
+        ss << "slot." << i << ".log_tail=" << escape_kv_multiline(s.log_tail) << "\n";
+        ss << "slot." << i << ".formatted=" << escape_kv_multiline(s.formatted) << "\n";
+    }
+    return new_jstring_utf8(env, ss.str());
 }
 
 static jstring parse_autoeq_preset_jni(JNIEnv* env, jstring jtext, jint max_sections) {

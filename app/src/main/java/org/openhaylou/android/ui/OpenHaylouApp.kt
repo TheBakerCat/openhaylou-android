@@ -9,6 +9,12 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -57,11 +63,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import org.openhaylou.android.BuildConfig
 import org.openhaylou.android.bluetooth.BluetoothPermissionHelper
 import org.openhaylou.android.domain.ConnectionPhase
 import org.openhaylou.android.domain.DiscoveredDevice
 import org.openhaylou.android.ui.components.CrashDumpBanner
+import org.openhaylou.android.ui.components.PhonDiagnosticsSheet
 import org.openhaylou.android.ui.components.TelemetryHeader
+import org.openhaylou.android.ui.components.UpdateAvailableBanner
+import org.openhaylou.android.ui.components.UpdateAvailableSheet
 import org.openhaylou.android.ui.components.heroIcon
 import org.openhaylou.android.ui.screens.ConnectScreen
 import org.openhaylou.android.ui.screens.ControlScreen
@@ -81,6 +91,9 @@ fun OpenHaylouApp(
         mutableStateOf(BluetoothPermissionHelper.hasAllPermissions(context))
     }
     var showDevicePicker by remember { mutableStateOf(false) }
+    var showUpdateSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var bannerDismissedPairKey by remember { mutableStateOf("") }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -221,10 +234,31 @@ fun OpenHaylouApp(
                             onRenameBluetooth = viewModel::renameBluetooth,
                         )
 
-                        if (state.crashDump.present && !state.crashDump.dismissed) {
+                        AnimatedVisibility(
+                            visible = state.crashDump.present && !state.crashDump.dismissed,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(140)),
+                        ) {
                             CrashDumpBanner(
                                 crash = state.crashDump,
                                 onDismiss = viewModel::dismissCrashDump,
+                                onViewLogs = {
+                                    viewModel.loadPhonDiagnostics()
+                                    showDiagnosticsSheet = true
+                                },
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = state.updateState.shouldShowBanner &&
+                                state.updateState.currentPairKey != bannerDismissedPairKey,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(140)),
+                        ) {
+                            UpdateAvailableBanner(
+                                updateState = state.updateState,
+                                onReviewClick = { showUpdateSheet = true },
+                                onDismiss = { bannerDismissedPairKey = state.updateState.currentPairKey },
                             )
                         }
 
@@ -257,7 +291,7 @@ fun OpenHaylouApp(
                         if (!isActiveSession) {
                             WelcomeConnectCard(
                                 phase = state.connectionPhase,
-                                demoModels = state.demoModels.take(4),
+                                demoModels = if (BuildConfig.DEBUG) state.demoModels.take(4) else emptyList(),
                                 onOpenHardwarePicker = {
                                     if (!hasBtPermissions) {
                                         permissionLauncher.launch(
@@ -332,7 +366,14 @@ fun OpenHaylouApp(
                                 )
                             }
                         } else {
-                            when (state.selectedTab) {
+                            AnimatedContent(
+                                targetState = state.selectedTab,
+                                transitionSpec = {
+                                    fadeIn(tween(180)) togetherWith fadeOut(tween(140))
+                                },
+                                label = "tabTransition",
+                            ) { activeTab ->
+                            when (activeTab) {
                                 OpenHaylouTab.Control -> ControlScreen(
                                     telemetry = state.telemetry,
                                     capabilities = state.capabilities,
@@ -394,6 +435,7 @@ fun OpenHaylouApp(
                                     onToggleGameMode = viewModel::setGameMode,
                                     onToggleMultipoint = viewModel::setMultipoint,
                                     onUpdateGesture = viewModel::setGesture,
+                                    onToggleTouchSleepMode = viewModel::setTouchSleepMode,
                                     auracastSources = state.auracastSources,
                                     isScanningAuracast = state.isScanningAuracast,
                                     onSelectPhonAudioMode = viewModel::setPhonAudioMode,
@@ -422,7 +464,18 @@ fun OpenHaylouApp(
                                     onRunDryPreflight = viewModel::runOtaPreflight,
                                     onStartLiveOta = viewModel::startLiveOta,
                                     onCancelOta = viewModel::cancelOta,
+                                    updateState = state.updateState,
+                                    onSwitchPhonBank = viewModel::switchPhonBank,
+                                    onRebootPhonMaskromDfu = viewModel::rebootPhonMaskromDfu,
+                                    onOpenDeviceLogs = {
+                                        viewModel.loadPhonDiagnostics()
+                                        showDiagnosticsSheet = true
+                                    },
+                                    onCheckUpdatesNow = { viewModel.checkForUpdates(manual = true) },
+                                    onSelectUpdateInterval = viewModel::setUpdateCheckInterval,
+                                    onOpenUpdateSheet = { showUpdateSheet = true },
                                 )
+                            }
                             }
                         }
 
@@ -436,7 +489,7 @@ fun OpenHaylouApp(
     if (showDevicePicker) {
         DevicePickerSheet(
             hardwareDevices = state.hardwareDevices,
-            demoModels = state.demoModels,
+            demoModels = if (BuildConfig.DEBUG) state.demoModels else emptyList(),
             activeDeviceId = state.activeDevice?.id,
             connectionPhase = state.connectionPhase,
             isScanning = state.isScanning,
@@ -450,6 +503,25 @@ fun OpenHaylouApp(
             onSelectDevice = viewModel::connectDevice,
             onDisconnect = viewModel::disconnect,
             onDismiss = { showDevicePicker = false },
+        )
+    }
+
+    if (showUpdateSheet && state.updateState.hasAnyUpdate) {
+        UpdateAvailableSheet(
+            updateState = state.updateState,
+            telemetry = state.telemetry,
+            otaState = state.otaState,
+            onInstall = viewModel::installSelectedUpdates,
+            onDismiss = { showUpdateSheet = false },
+            onSkipVersion = viewModel::skipCurrentUpdateVersion,
+        )
+    }
+
+    if (showDiagnosticsSheet) {
+        PhonDiagnosticsSheet(
+            diagnostics = state.diagnosticsState,
+            onRefresh = viewModel::loadPhonDiagnostics,
+            onDismiss = { showDiagnosticsSheet = false },
         )
     }
 }
@@ -507,20 +579,34 @@ private fun WelcomeConnectCard(
                     )
                 }
 
-                FilledTonalButton(
-                    onClick = if (phase == ConnectionPhase.Connecting) onCancelConnect else onBrowseAllModels,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    modifier = Modifier.height(48.dp),
-                ) {
-                    Text(
-                        text = if (phase == ConnectionPhase.Connecting) "Cancel" else "Try demo",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                if (phase == ConnectionPhase.Connecting) {
+                    FilledTonalButton(
+                        onClick = onCancelConnect,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text(
+                            text = "Cancel",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                } else if (BuildConfig.DEBUG && demoModels.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = onBrowseAllModels,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                        modifier = Modifier.height(48.dp),
+                    ) {
+                        Text(
+                            text = "Try demo",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
 
-            if (demoModels.isNotEmpty()) {
+            if (BuildConfig.DEBUG && demoModels.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
                     text = "Quick demo preview",

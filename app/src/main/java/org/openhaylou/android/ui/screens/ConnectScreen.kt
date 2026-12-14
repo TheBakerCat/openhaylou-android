@@ -70,6 +70,7 @@ import org.openhaylou.android.domain.SpatialAudioMode
 import org.openhaylou.android.domain.SpatialAudioScene
 import org.openhaylou.android.domain.TouchTrigger
 import org.openhaylou.android.domain.parseAuracastBroadcastCode
+import org.openhaylou.android.ui.components.CollapsibleSectionCard
 import org.openhaylou.android.ui.components.EcosystemSection
 import org.openhaylou.android.ui.theme.OpenHaylouExpressiveMotion
 import org.openhaylou.android.ui.theme.OpenHaylouFigureStyles
@@ -86,6 +87,7 @@ fun ConnectScreen(
     onToggleGameMode: (Boolean) -> Unit,
     onToggleMultipoint: (Boolean) -> Unit,
     onUpdateGesture: (EarSide, TouchTrigger, GestureAction) -> Unit,
+    onToggleTouchSleepMode: (Boolean) -> Unit = {},
     auracastSources: List<PhonAuracastSource> = emptyList(),
     isScanningAuracast: Boolean = false,
     onSelectPhonAudioMode: (PhonAudioMode) -> Unit = {},
@@ -596,34 +598,23 @@ fun ConnectScreen(
         }
 
         if (telemetry.firmwareFlavor == FirmwareFlavor.Phon && capabilities.supportsCustomCues) {
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
+            CollapsibleSectionCard(
+                title = "Acoustic chimes & cues",
+                subtitle = "Soft musical chimes for power, ANC, and alerts",
+                statusBadge = if (telemetry.phonCueConfig.enabled) "Active" else "Off",
+                statusActive = telemetry.phonCueConfig.enabled,
+                initiallyExpanded = false,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Acoustic chimes & cues",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "Soft musical chimes for power, ANC, and alerts",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            text = "Enable acoustic chimes",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
                         Switch(
                             checked = telemetry.phonCueConfig.enabled,
                             onCheckedChange = { enabled ->
@@ -668,7 +659,6 @@ fun ConnectScreen(
                             steps = 19,
                         )
                     }
-                }
             }
         }
 
@@ -678,61 +668,26 @@ fun ConnectScreen(
             } else {
                 telemetry.phonAuracastStatus
             }
-            val (stateChipBg, stateChipFg) = when (auracastState) {
-                PhonAuracastState.Playing ->
-                    MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-                PhonAuracastState.CodeRequired ->
-                    MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-                PhonAuracastState.Scanning,
-                PhonAuracastState.PaSynced ->
-                    MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-                PhonAuracastState.Idle ->
-                    MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = MaterialTheme.shapes.large,
+            val auracastActive = auracastState == PhonAuracastState.Playing ||
+                auracastState == PhonAuracastState.PaSynced
+            CollapsibleSectionCard(
+                title = "Auracast broadcasts",
+                subtitle = "Scan and join nearby LE Audio broadcasts",
+                statusBadge = auracastState.label,
+                statusActive = auracastActive,
+                initiallyExpanded = telemetry.phonBroadcastId != 0L || isScanningAuracast,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        FilledTonalButton(
+                            onClick = {
+                                if (telemetry.phonBroadcastId != 0L) onStopAuracast() else onScanAuracast()
+                            },
+                            shape = CircleShape,
                         ) {
-                            Text(
-                                text = "Auracast broadcasts",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Surface(
-                                color = stateChipBg,
-                                shape = CircleShape,
-                            ) {
-                                Text(
-                                    text = auracastState.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = stateChipFg,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-                        TextButton(onClick = {
-                            if (telemetry.phonBroadcastId != 0L) onStopAuracast() else onScanAuracast()
-                        }) {
                             Text(
                                 when {
                                     telemetry.phonBroadcastId != 0L -> "Leave"
@@ -861,6 +816,42 @@ fun ConnectScreen(
                             }
                         }
                     }
+            }
+        }
+
+        if (capabilities.supportsTouchSleepMode) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.Switch) {
+                            onToggleTouchSleepMode(!telemetry.touchSleepModeEnabled)
+                        }
+                        .padding(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Disable touch panel (Sleep mode)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Prevent accidental taps while lying down or resting",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = telemetry.touchSleepModeEnabled,
+                        onCheckedChange = onToggleTouchSleepMode,
+                    )
                 }
             }
         }

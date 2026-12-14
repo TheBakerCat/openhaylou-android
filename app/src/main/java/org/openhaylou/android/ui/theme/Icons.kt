@@ -389,6 +389,48 @@ object OpenHaylouIcons {
         }
     }
 
+    val ChevronDown: ImageVector by lazy {
+        vector("ChevronDown") {
+            strokePath {
+                moveTo(6.5f, 9.5f)
+                lineTo(12f, 15f)
+                lineTo(17.5f, 9.5f)
+            }
+        }
+    }
+
+    val Copy: ImageVector by lazy {
+        vector("Copy") {
+            strokePath {
+                moveTo(9f, 9f)
+                horizontalLineTo(19f)
+                verticalLineTo(19f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(5f, 15f)
+                verticalLineTo(5f)
+                horizontalLineTo(15f)
+            }
+        }
+    }
+
+    val Share: ImageVector by lazy {
+        vector("Share") {
+            strokePath {
+                moveTo(18f, 6f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = true, isPositiveArc = true, 17.99f, 6f)
+                moveTo(6f, 12f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = true, isPositiveArc = true, 5.99f, 12f)
+                moveTo(18f, 18f)
+                arcTo(2f, 2f, 0f, isMoreThanHalf = true, isPositiveArc = true, 17.99f, 18f)
+                moveTo(7.8f, 11f)
+                lineTo(16.2f, 7f)
+                moveTo(7.8f, 13f)
+                lineTo(16.2f, 17f)
+            }
+        }
+    }
+
     val Lock: ImageVector by lazy {
         vector("Lock") {
             strokePath {

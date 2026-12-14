@@ -268,6 +268,27 @@ data class CrashDumpSummary(
     val activeBankBase: Long = 0L,
     val summary: String = "",
     val formattedReport: String = "",
+    val fingerprint: String = "",
+)
+
+data class PhonCrashSlot(
+    val slotIndex: Int,
+    val bank: Int,
+    val uptimeMs: Long,
+    val crc16: String,
+    val crcValid: Boolean,
+    val reason: String,
+    val logTail: String,
+    val formatted: String,
+)
+
+data class PhonDiagnosticsState(
+    val isLoading: Boolean = false,
+    val capturedAtMs: Long = 0L,
+    val crashSlots: List<PhonCrashSlot> = emptyList(),
+    val runtimeLogs: String = "",
+    val crashError: String? = null,
+    val logsError: String? = null,
 )
 
 // Wave 3 Ecosystem: D1 Multipoint (0x25), D2 Fast/Swift Pair (0x26), D3 Find-My Siren & Beacons (0x27)

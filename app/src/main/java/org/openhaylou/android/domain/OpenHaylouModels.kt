@@ -154,7 +154,11 @@ data class PhonCapabilities(
     val supportsHumNotchTracker: Boolean get() = hasFeature(24)
     val supportsSpeakToChat: Boolean get() = hasFeature(25)
     val supportsTransparencyProfiles: Boolean get() = hasFeature(26)
+    val supportsFindMyBeacons: Boolean get() = hasFeature(33)
     val supportsDeviceRename: Boolean get() = hasFeature(34)
+    val supportsBuildInfo: Boolean get() = hasFeature(35)
+    val supportsBankSwitch: Boolean get() = hasFeature(36)
+    val supportsDeviceLogs: Boolean get() = hasFeature(37)
 }
 
 enum class PhonQuietRoomMode(val wireCode: Int, val label: String) {
@@ -289,6 +293,7 @@ data class DeviceCapabilities(
     val supportsGameMode: Boolean = true,
     val supportsMultipoint: Boolean = true,
     val supportsTouchGestures: Boolean = true,
+    val supportsTouchSleepMode: Boolean = false,
     val supportsFindRing: Boolean = true,
     val supportsRename: Boolean = true,
     val supportsAutoOff: Boolean = true,
@@ -310,6 +315,9 @@ data class DeviceCapabilities(
     val supportsHumNotchTracker: Boolean = false,
     val supportsSpeakToChat: Boolean = false,
     val supportsTransparencyProfiles: Boolean = false,
+    val supportsBuildInfo: Boolean = false,
+    val supportsBankSwitch: Boolean = false,
+    val supportsDeviceLogs: Boolean = false,
     val supportedEqPresets: List<BuiltInEqPreset> = listOf(
         BuiltInEqPreset.Default,
         BuiltInEqPreset.Subwoofer,
@@ -472,14 +480,14 @@ enum class TouchTrigger(val wireTrigger: Int, val label: String) {
 
 enum class GestureAction(val wireAction: Int, val label: String) {
     PlayPause(0x01, "Play / Pause"),
-    NextTrack(0x02, "Next track"),
-    PreviousTrack(0x03, "Previous track"),
+    PreviousTrack(0x02, "Previous track"),
+    NextTrack(0x03, "Next track"),
     VolumeUp(0x04, "Volume up"),
     VolumeDown(0x05, "Volume down"),
-    VoiceAssistant(0x06, "Voice assistant"),
-    CycleAnc(0x07, "Noise control"),
-    ToggleGameMode(0x08, "Game mode"),
-    Disabled(0x00, "None"),
+    VoiceAssistant(0x00, "Voice assistant"),
+    CycleAnc(0x06, "Noise control"),
+    ToggleGameMode(0x07, "Game mode"),
+    Disabled(0xFF, "None"),
 }
 
 data class GestureBinding(
@@ -522,7 +530,7 @@ data class OtaUiState(
 
 data class DeviceTelemetryState(
     val localBluetoothName: String = "Haylou S40",
-    val firmwareVersion: String = "1.0.3.0",
+    val firmwareVersion: String = "",
     val battery: BatteryTelemetry = BatteryTelemetry(headsetPercent = 85),
     val ancMode: AncMode = AncMode.NoiseCancellation,
     val ancDepth: AncDepth = AncDepth.High,
@@ -538,7 +546,8 @@ data class DeviceTelemetryState(
     val connectedPeers: List<ConnectedPeer> = listOf(
         ConnectedPeer(slot = 1, displayName = "This phone", isCurrentHost = true)
     ),
-    val gestures: List<GestureBinding> = defaultGestures(),
+    val gestures: List<GestureBinding> = emptyList(),
+    val touchSleepModeEnabled: Boolean = false,
     val isRingingHeadset: Boolean = false,
     val wearDetectionEnabled: Boolean = true,
     val autoOffMinutes: Int = 30,
@@ -550,6 +559,18 @@ data class DeviceTelemetryState(
     val phonCueConfig: PhonCueConfig = PhonCueConfig(),
     val phonFactoryCompEnabled: Boolean = true,
     val phonActiveBank: Int = 1,
+    val phonHasBuildInfo: Boolean = false,
+    val phonBuildMajor: Int = 0,
+    val phonBuildMinor: Int = 0,
+    val phonBuildPatch: Int = 0,
+    val phonBuildStr: String = "",
+    val phonBuildIsRelease: Boolean = false,
+    val phonBuildIsDirty: Boolean = false,
+    val phonModelName: String = "",
+    val phonBank1Valid: Boolean = false,
+    val phonBank2Valid: Boolean = false,
+    val phonBank1Seq: Int = 0,
+    val phonBank2Seq: Int = 0,
     val phonBatteryMv: Int = 0,
     val phonAuracastState: Int = 0,
     val phonBroadcastId: Long = 0L,
@@ -571,12 +592,19 @@ data class DeviceTelemetryState(
             return if (rate.isNotEmpty()) "$base · $rate" else base
         }
 
-    companion object {
-        fun defaultGestures(): List<GestureBinding> = listOf(
-            GestureBinding(EarSide.Left, TouchTrigger.DoubleTap, GestureAction.PlayPause),
-            GestureBinding(EarSide.Left, TouchTrigger.LongPress, GestureAction.CycleAnc),
-            GestureBinding(EarSide.Right, TouchTrigger.DoubleTap, GestureAction.NextTrack),
-            GestureBinding(EarSide.Right, TouchTrigger.TripleTap, GestureAction.ToggleGameMode),
-        )
-    }
+    val resolvedFirmwareVersionDisplay: String
+        get() = if (firmwareFlavor == FirmwareFlavor.Phon) {
+            if (phonHasBuildInfo) {
+                if (phonBuildIsRelease) {
+                    "v$phonBuildMajor.$phonBuildMinor.$phonBuildPatch"
+                } else {
+                    val base = phonBuildStr.ifBlank { "$phonBuildMajor.$phonBuildMinor.$phonBuildPatch" }
+                    if (phonBuildIsDirty && !base.endsWith("-dirty")) "$base-dirty" else base
+                }
+            } else {
+                firmwareVersion.takeIf { it.isNotBlank() && it != "0.0.0" }?.let { "v$it" } ?: "Unknown"
+            }
+        } else {
+            firmwareVersion.ifBlank { "Unknown" }
+        }
 }
