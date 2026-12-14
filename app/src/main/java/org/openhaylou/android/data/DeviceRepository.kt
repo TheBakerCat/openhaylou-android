@@ -46,6 +46,7 @@ import org.openhaylou.android.domain.MultipointState
 import org.openhaylou.android.domain.PhonAudioMode
 import org.openhaylou.android.domain.PhonAuracastSource
 import org.openhaylou.android.domain.PhonCapabilities
+import org.openhaylou.android.domain.PhonCrashSlot
 import org.openhaylou.android.domain.PhonCueConfig
 import org.openhaylou.android.domain.PhonFitCalibAction
 import org.openhaylou.android.domain.PhonSmartAncConfig
@@ -818,6 +819,7 @@ class DeviceRepository(
                             _statusBanner.value = "Restarting headphones to switch audio quality..."
                         } else if (event.unexpected) {
                             _connectionPhase.value = ConnectionPhase.Disconnected
+                            _diagnosticsState.value = PhonDiagnosticsState()
                             _statusBanner.value = "Headphones disconnected"
                         }
                     }
@@ -890,6 +892,7 @@ class DeviceRepository(
                 _connectionPhase.value = ConnectionPhase.Connecting
                 _statusBanner.value = null
                 _otaState.value = OtaUiState()
+                _diagnosticsState.value = PhonDiagnosticsState()
                 _phonCapabilities.value = null
                 _auracastSources.value = emptyList()
                 pendingLdacReconnect = false
@@ -1026,6 +1029,7 @@ class DeviceRepository(
                                                 autoConnectingPhonId = null
                                                 _transportKind.value = TransportKind.None
                                                 _connectionPhase.value = ConnectionPhase.Disconnected
+                                                _diagnosticsState.value = PhonDiagnosticsState()
                                                 _statusBanner.value = "Reconnecting to ${device.name}..."
                                                 withContext(Dispatchers.IO) {
                                                     coreEngine.closeSession(handle)
@@ -1043,6 +1047,7 @@ class DeviceRepository(
                         withContext(Dispatchers.IO) { coreEngine.closeSession(handle) }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
+                        _diagnosticsState.value = PhonDiagnosticsState()
                         throw ce
                     }
 
@@ -1083,6 +1088,7 @@ class DeviceRepository(
                             transportManager.closePhonGatt()
                             _transportKind.value = TransportKind.None
                             _connectionPhase.value = ConnectionPhase.Disconnected
+                            _diagnosticsState.value = PhonDiagnosticsState()
                             _statusBanner.value = "Failed to hydrate state from ${device.name}"
                         }
                     } else {
@@ -1091,6 +1097,7 @@ class DeviceRepository(
                         withContext(Dispatchers.IO) { coreEngine.closeSession(handle) }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
+                        _diagnosticsState.value = PhonDiagnosticsState()
                         _statusBanner.value = result.exceptionOrNull()?.message ?: "Couldn't connect to ${device.name}"
                     }
                 } else if (device.isSimulated) {
@@ -1132,6 +1139,7 @@ class DeviceRepository(
                         }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
+                        _diagnosticsState.value = PhonDiagnosticsState()
                         throw ce
                     }
 
@@ -1162,6 +1170,7 @@ class DeviceRepository(
                         }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
+                        _diagnosticsState.value = PhonDiagnosticsState()
                         val errMsg = result.exceptionOrNull()?.message
                         if (errMsg != BluetoothTransportManager.CONNECTION_CANCELLED_MESSAGE) {
                             _statusBanner.value = errMsg ?: "Couldn't connect to ${device.name}"
@@ -1203,6 +1212,7 @@ class DeviceRepository(
                 }
                 _transportKind.value = TransportKind.None
                 _connectionPhase.value = ConnectionPhase.Disconnected
+                _diagnosticsState.value = PhonDiagnosticsState()
                 _activeDevice.value = null
             }
         }
@@ -2399,7 +2409,7 @@ class DeviceRepository(
         scope.launch {
             val (crashRes, logRes) = sessionMutex.withLock {
                 if (sessionHandle != h || _otaState.value.isTransferActive) {
-                    return@withLock Result.failure<List<org.openhaylou.android.domain.PhonCrashSlot>>(
+                    return@withLock Result.failure<List<PhonCrashSlot>>(
                         IllegalStateException("Busy")
                     ) to Result.failure<String>(IllegalStateException("Busy"))
                 }
@@ -2409,10 +2419,23 @@ class DeviceRepository(
                     crashes to logs
                 }
             }
+            if (sessionHandle != h) return@launch
+            val nowMs = System.currentTimeMillis()
+            val rawCrashSlots = crashRes.getOrDefault(emptyList())
+            val resolvedCrashSlots = if (rawCrashSlots.isNotEmpty()) {
+                val existingMap = deserializeCrashFirstSeenMap(readCustomEqPref(KEY_CRASH_FIRST_SEEN_MAP))
+                val (stamped, updatedMap) = resolveCrashSlotTimestamps(rawCrashSlots, existingMap, nowMs)
+                if (updatedMap != existingMap) {
+                    writeCustomEqPref(KEY_CRASH_FIRST_SEEN_MAP, serializeCrashFirstSeenMap(updatedMap))
+                }
+                stamped
+            } else {
+                emptyList()
+            }
             _diagnosticsState.value = PhonDiagnosticsState(
                 isLoading = false,
-                capturedAtMs = System.currentTimeMillis(),
-                crashSlots = crashRes.getOrDefault(emptyList()),
+                capturedAtMs = nowMs,
+                crashSlots = resolvedCrashSlots,
                 runtimeLogs = logRes.getOrDefault(""),
                 crashError = crashRes.exceptionOrNull()?.message,
                 logsError = logRes.exceptionOrNull()?.message,
@@ -2643,12 +2666,75 @@ class DeviceRepository(
         private const val PREFS_PRO_EQ_NAME = "openhaylou_pro_eq_v1"
         private const val AUTO_SAVE_PEQ_DELAY_MS = 1_800L
         private const val KEY_DISMISSED_CRASH_FINGERPRINT = "dismissed_crash_fingerprint"
+        private const val KEY_CRASH_FIRST_SEEN_MAP = "phon_crash_first_seen_v1"
+        private const val MAX_CRASH_FIRST_SEEN_ENTRIES = 64
         private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_DISMISSED_UPDATE_PAIR = "dismissed_update_pair"
 
         internal fun computeCrashFingerprint(report: String): String =
             GitHubReleaseUpdater.sha256Hex(report.trim().toByteArray(Charsets.UTF_8))
+
+        internal fun computeCrashSlotFingerprint(slot: PhonCrashSlot): String {
+            val payload = slot.formatted.ifBlank { slot.logTail }
+            val digest = GitHubReleaseUpdater.sha256Hex(payload.toByteArray(Charsets.UTF_8)).take(16)
+            return "${slot.slotIndex}:${slot.bank}:${slot.uptimeMs}:${if (slot.crcValid) 1 else 0}:${slot.crc16.trim()}:$digest"
+        }
+
+        internal fun deserializeCrashFirstSeenMap(raw: String?): Map<String, Long> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val out = LinkedHashMap<String, Long>()
+            for (line in raw.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty()) continue
+                val sep = trimmed.indexOf('\t')
+                if (sep <= 0) continue
+                val fp = trimmed.substring(0, sep).trim()
+                val ts = trimmed.substring(sep + 1).trim().toLongOrNull() ?: continue
+                if (fp.isNotEmpty() && ts > 0L) {
+                    out[fp] = ts
+                }
+            }
+            return out
+        }
+
+        internal fun serializeCrashFirstSeenMap(entries: Map<String, Long>): String {
+            if (entries.isEmpty()) return ""
+            val sb = StringBuilder()
+            entries.entries
+                .sortedByDescending { it.value }
+                .take(MAX_CRASH_FIRST_SEEN_ENTRIES)
+                .forEach { (fp, ts) ->
+                    val safeFp = fp.replace("\t", "").replace("\n", "").trim()
+                    if (safeFp.isNotEmpty() && ts > 0L) {
+                        sb.append(safeFp).append('\t').append(ts).append('\n')
+                    }
+                }
+            return sb.toString()
+        }
+
+        internal fun resolveCrashSlotTimestamps(
+            slots: List<PhonCrashSlot>,
+            existingMap: Map<String, Long>,
+            nowMs: Long,
+        ): Pair<List<PhonCrashSlot>, Map<String, Long>> {
+            val updatedMap = LinkedHashMap(existingMap)
+            val resolvedSlots = slots.map { slot ->
+                val fp = computeCrashSlotFingerprint(slot)
+                val firstSeen = existingMap[fp]?.takeIf { it > 0L } ?: nowMs
+                updatedMap[fp] = firstSeen
+                slot.copy(firstSeenAtMs = firstSeen)
+            }
+            val prunedMap = if (updatedMap.size > MAX_CRASH_FIRST_SEEN_ENTRIES) {
+                updatedMap.entries
+                    .sortedByDescending { it.value }
+                    .take(MAX_CRASH_FIRST_SEEN_ENTRIES)
+                    .associateTo(LinkedHashMap()) { it.key to it.value }
+            } else {
+                updatedMap
+            }
+            return resolvedSlots to prunedMap
+        }
 
         internal fun evaluateCrashDumpReport(
             report: String,

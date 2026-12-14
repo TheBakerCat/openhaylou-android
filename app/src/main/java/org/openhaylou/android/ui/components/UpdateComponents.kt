@@ -35,6 +35,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -43,6 +44,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,11 +55,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import org.openhaylou.android.BuildConfig
 import org.openhaylou.android.core.UpdateAvailabilityState
 import org.openhaylou.android.core.UpdateInstallTarget
 import org.openhaylou.android.domain.DeviceTelemetryState
 import org.openhaylou.android.domain.OtaUiState
+import org.openhaylou.android.domain.PhonCrashSlot
 import org.openhaylou.android.domain.PhonDiagnosticsState
 import org.openhaylou.android.ui.theme.OpenHaylouIcons
 import java.text.SimpleDateFormat
@@ -372,21 +376,114 @@ fun UpdateAvailableSheet(
     }
 }
 
-private enum class DiagFilter(val label: String) {
+internal enum class DiagFilter(val label: String) {
     All("All"),
     Crashes("Crashes"),
     Runtime("Runtime"),
 }
 
-private data class DiagDisplayEntry(
+internal data class DiagDisplayEntry(
     val id: String,
     val isCrash: Boolean,
     val sortTimestampMs: Long,
+    val sortSlotIndex: Int,
     val sortUptimeMs: Long,
     val header: String,
     val meta: String,
     val body: String,
 )
+
+internal fun formatDiagnosticsEntryText(
+    header: String,
+    meta: String,
+    body: String,
+): String = "[$header]\n$meta\n$body"
+
+internal fun formatDiagnosticsEntryText(entry: DiagDisplayEntry): String =
+    formatDiagnosticsEntryText(entry.header, entry.meta, entry.body)
+
+internal fun buildDiagDisplayEntries(
+    diagnostics: PhonDiagnosticsState,
+    filter: DiagFilter,
+    newestFirst: Boolean,
+    formatTimestamp: (Long) -> String,
+): List<DiagDisplayEntry> {
+    val fetchTimeStr = if (diagnostics.capturedAtMs > 0L) {
+        formatTimestamp(diagnostics.capturedAtMs)
+    } else {
+        null
+    }
+    val list = buildList {
+        if (filter == DiagFilter.All || filter == DiagFilter.Crashes) {
+            diagnostics.crashSlots.forEach { slot: PhonCrashSlot ->
+                val firstSeenMs = if (slot.firstSeenAtMs > 0L) {
+                    slot.firstSeenAtMs
+                } else {
+                    diagnostics.capturedAtMs
+                }
+                val firstSeenStr = if (firstSeenMs > 0L) {
+                    formatTimestamp(firstSeenMs)
+                } else {
+                    "Unknown"
+                }
+                val statusTag = if (slot.crcValid) "CRC valid" else "CRC invalid"
+                add(
+                    DiagDisplayEntry(
+                        id = "crash-${slot.slotIndex}-${slot.bank}-${slot.uptimeMs}-${slot.crc16}",
+                        isCrash = true,
+                        sortTimestampMs = firstSeenMs,
+                        sortSlotIndex = slot.slotIndex,
+                        sortUptimeMs = slot.uptimeMs,
+                        header = "Crash slot ${slot.slotIndex} · Bank ${slot.bank} · ${slot.reason.ifBlank { "Reset" }}",
+                        meta = "First seen $firstSeenStr · Uptime ${formatUptimeMs(slot.uptimeMs)} · $statusTag",
+                        body = slot.formatted.ifBlank { slot.logTail }.ifBlank { "No payload" },
+                    )
+                )
+            }
+        }
+        if (filter == DiagFilter.All || filter == DiagFilter.Runtime) {
+            val raw = diagnostics.runtimeLogs.trim()
+            if (raw.isNotEmpty()) {
+                add(
+                    DiagDisplayEntry(
+                        id = "runtime-${diagnostics.capturedAtMs}",
+                        isCrash = false,
+                        sortTimestampMs = diagnostics.capturedAtMs,
+                        sortSlotIndex = Int.MAX_VALUE,
+                        sortUptimeMs = Long.MAX_VALUE,
+                        header = "Runtime device logs",
+                        meta = if (fetchTimeStr != null) "Fetched $fetchTimeStr" else "Fetched time unavailable",
+                        body = raw,
+                    )
+                )
+            }
+        }
+    }
+    val comparator = if (newestFirst) {
+        compareByDescending<DiagDisplayEntry> { it.sortTimestampMs }
+            .thenBy { it.isCrash }
+            .thenBy { it.sortSlotIndex }
+            .thenBy { it.sortUptimeMs }
+    } else {
+        compareBy<DiagDisplayEntry> { it.sortTimestampMs }
+            .thenByDescending { it.isCrash }
+            .thenBy { it.sortSlotIndex }
+            .thenBy { it.sortUptimeMs }
+    }
+    return list.sortedWith(comparator)
+}
+
+internal fun formatDiagnosticsExportText(
+    entries: List<DiagDisplayEntry>,
+    fetchTimeStr: String?,
+): String = buildString {
+    appendLine("Phon Diagnostics Export (${fetchTimeStr ?: "Not fetched"})")
+    appendLine("======================================")
+    entries.forEach { entry ->
+        appendLine()
+        appendLine(formatDiagnosticsEntryText(entry))
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -399,65 +496,38 @@ fun PhonDiagnosticsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filter by remember { mutableStateOf(DiagFilter.All) }
     var newestFirst by remember { mutableStateOf(true) }
-    var copiedNotice by remember { mutableStateOf(false) }
+    var copiedAllNotice by remember { mutableStateOf(false) }
+    var copiedEntryId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedAllNotice) {
+        if (copiedAllNotice) {
+            delay(1_800L)
+            copiedAllNotice = false
+        }
+    }
+    LaunchedEffect(copiedEntryId) {
+        if (copiedEntryId != null) {
+            delay(1_800L)
+            copiedEntryId = null
+        }
+    }
 
     val dateFormatter = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
     val captureTimeStr = remember(diagnostics.capturedAtMs) {
-        if (diagnostics.capturedAtMs > 0L) dateFormatter.format(Date(diagnostics.capturedAtMs)) else "Not captured"
+        if (diagnostics.capturedAtMs > 0L) dateFormatter.format(Date(diagnostics.capturedAtMs)) else null
     }
 
     val entries = remember(diagnostics, filter, newestFirst) {
-        val list = buildList {
-            if (filter == DiagFilter.All || filter == DiagFilter.Crashes) {
-                diagnostics.crashSlots.forEach { slot ->
-                    val statusTag = if (slot.crcValid) "CRC valid" else "CRC invalid"
-                    add(
-                        DiagDisplayEntry(
-                            id = "crash-${slot.slotIndex}-${slot.uptimeMs}",
-                            isCrash = true,
-                            sortTimestampMs = diagnostics.capturedAtMs,
-                            sortUptimeMs = slot.uptimeMs,
-                            header = "Crash slot ${slot.slotIndex} · Bank ${slot.bank} · ${slot.reason.ifBlank { "Reset" }}",
-                            meta = "Captured $captureTimeStr · Uptime ${formatUptimeMs(slot.uptimeMs)} · $statusTag",
-                            body = slot.formatted.ifBlank { slot.logTail }.ifBlank { "No payload" },
-                        )
-                    )
-                }
-            }
-            if (filter == DiagFilter.All || filter == DiagFilter.Runtime) {
-                val raw = diagnostics.runtimeLogs.trim()
-                if (raw.isNotEmpty()) {
-                    add(
-                        DiagDisplayEntry(
-                            id = "runtime-${diagnostics.capturedAtMs}",
-                            isCrash = false,
-                            sortTimestampMs = diagnostics.capturedAtMs,
-                            sortUptimeMs = Long.MAX_VALUE,
-                            header = "Runtime device logs",
-                            meta = "Captured $captureTimeStr",
-                            body = raw,
-                        )
-                    )
-                }
-            }
-        }
-        val sorted = list.sortedWith(
-            compareBy<DiagDisplayEntry> { it.sortTimestampMs }.thenBy { it.sortUptimeMs }
+        buildDiagDisplayEntries(
+            diagnostics = diagnostics,
+            filter = filter,
+            newestFirst = newestFirst,
+            formatTimestamp = { ms -> dateFormatter.format(Date(ms)) },
         )
-        if (newestFirst) sorted.reversed() else sorted
     }
 
     val exportText = remember(entries, captureTimeStr) {
-        buildString {
-            appendLine("Phon Diagnostics Export ($captureTimeStr)")
-            appendLine("======================================")
-            entries.forEach { entry ->
-                appendLine()
-                appendLine("[${entry.header}]")
-                appendLine(entry.meta)
-                appendLine(entry.body)
-            }
-        }
+        formatDiagnosticsExportText(entries, captureTimeStr)
     }
 
     ModalBottomSheet(
@@ -486,7 +556,7 @@ fun PhonDiagnosticsSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Captured $captureTimeStr",
+                        text = if (captureTimeStr != null) "Fetched $captureTimeStr" else "Not fetched yet",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -578,16 +648,64 @@ fun PhonDiagnosticsSheet(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(
-                                        text = entry.header,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = entry.meta,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
+                                    val isEntryCopied = copiedEntryId == entry.id
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = entry.header,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = entry.meta,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            if (isEntryCopied) {
+                                                Text(
+                                                    text = "Copied",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(
+                                                        ClipData.newPlainText(
+                                                            entry.header,
+                                                            formatDiagnosticsEntryText(entry),
+                                                        )
+                                                    )
+                                                    copiedEntryId = entry.id
+                                                },
+                                                modifier = Modifier.size(36.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isEntryCopied) OpenHaylouIcons.Check else OpenHaylouIcons.Copy,
+                                                    contentDescription = if (isEntryCopied) "Copied" else "Copy entry",
+                                                    tint = if (isEntryCopied) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                     HorizontalDivider(
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
                                     )
@@ -613,19 +731,19 @@ fun PhonDiagnosticsSheet(
                     onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                         cm?.setPrimaryClip(ClipData.newPlainText("Phon Device Logs", exportText))
-                        copiedNotice = true
+                        copiedAllNotice = true
                     },
                     enabled = entries.isNotEmpty(),
                     shape = CircleShape,
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
-                        imageVector = OpenHaylouIcons.Copy,
+                        imageVector = if (copiedAllNotice) OpenHaylouIcons.Check else OpenHaylouIcons.Copy,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (copiedNotice) "Copied" else "Copy")
+                    Text(if (copiedAllNotice) "Copied all" else "Copy all")
                 }
                 Button(
                     onClick = {

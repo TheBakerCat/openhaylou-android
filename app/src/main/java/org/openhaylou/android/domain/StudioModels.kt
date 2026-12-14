@@ -280,6 +280,7 @@ data class PhonCrashSlot(
     val reason: String,
     val logTail: String,
     val formatted: String,
+    val firstSeenAtMs: Long = 0L,
 )
 
 data class PhonDiagnosticsState(
