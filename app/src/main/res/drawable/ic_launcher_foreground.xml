@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Flat studio transducer mark: concentric acoustic ring + copper indicator -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,30A24,24 0,1 1,54 78A24,24 0,1 1,54 30Z"
+        android:strokeColor="#EDEDEF"
+        android:strokeWidth="3.5" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,41A13,13 0,1 1,54 67A13,13 0,1 1,54 41Z"
+        android:strokeColor="#A2A6AE"
+        android:strokeWidth="2.2" />
+    <path
+        android:fillColor="#D98245"
+        android:pathData="M54,50A4,4 0,1 1,54 58A4,4 0,1 1,54 50Z" />
+</vector>
