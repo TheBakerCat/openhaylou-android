@@ -1,0 +1,23 @@
+# Gradle & Kotlin build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+app/.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+
+# Local SDK configuration (never commit)
+local.properties
+
+# IDE / Editor / OS artifacts
+.idea/
+*.iml
+.DS_Store
+*.swp
+*.swo
+.vscode/
+captures/
+*.hprof
