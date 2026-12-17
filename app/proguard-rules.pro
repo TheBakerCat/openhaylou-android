@@ -7,7 +7,7 @@
     public void onSendRcspBytes(byte[]);
     public void onStateUpdated(java.lang.String);
     public void onOtaProgress(int, int, long, long, java.lang.String);
-    public void onSendPhonGattBytes(byte[]);
-    public void onSendPhonOtaBytes(byte[]);
+    public boolean onSendPhonGattBytes(byte[]);
+    public boolean onSendPhonOtaBytes(byte[]);
     public void onRequestPhonCachedRead();
 }
