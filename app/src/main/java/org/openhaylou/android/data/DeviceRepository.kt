@@ -861,6 +861,7 @@ class DeviceRepository(
                     return@collect
                 }
                 if (transportManager.hasConnectedStockClassicDevice()) {
+                    maybeAutoReconnectLastDevice("stock_connected")
                     return@collect
                 }
                 val phonReady = if (last != null) {
@@ -984,6 +985,7 @@ class DeviceRepository(
 
     fun refreshBondedOnly() {
         transportManager.refreshBondedDevices()
+        maybeAutoReconnectLastDevice("refresh_bonded")
     }
 
     fun connectDefaultDemo() {
@@ -1060,7 +1062,22 @@ class DeviceRepository(
         ) {
             return
         }
-        val last = lastDeviceRecord ?: return
+        val last = lastDeviceRecord
+        if (last == null) {
+            // First launch / upgrade before any LastDeviceRecord is saved: if a bonded confirmed
+            // Stock Haylou headset (e.g. S35/S30/S40) is actively connected over A2DP/HFP, connect it.
+            val connectedStock = hardwareDevices.value.firstOrNull { dev ->
+                dev.firmwareFlavor == FirmwareFlavor.StockHaylou &&
+                    dev.isBonded &&
+                    !dev.isSimulated &&
+                    dev.modelLabel != "Paired Bluetooth audio" &&
+                    ((aclConnectedDeviceId == dev.id) || transportManager.isDeviceClassicConnected(dev.id))
+            } ?: return
+            if (autoConnectingDeviceId == connectedStock.id) return
+            autoConnectingDeviceId = connectedStock.id
+            autoConnectToDevice(connectedStock)
+            return
+        }
         when (last.firmwareFlavor) {
             FirmwareFlavor.StockHaylou -> {
                 val directMatch = hardwareDevices.value.firstOrNull { it.id == last.stableId }
