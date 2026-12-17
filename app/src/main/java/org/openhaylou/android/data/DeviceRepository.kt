@@ -853,13 +853,14 @@ class DeviceRepository(
                     _connectionPhase.value == ConnectionPhase.Connected) {
                     return@collect
                 }
-                // Never auto-hijack to an idle nearby Phon headset when a bonded Stock Haylou headset
-                // is actively connected to the phone over Classic Bluetooth!
-                if (transportManager.hasConnectedStockClassicDevice()) {
-                    return@collect
-                }
+                // If the saved last device is Stock Haylou (e.g. S35/S30/S40), try Stock auto-reconnect
+                // whenever bonded/hardware devices update, and never auto-hijack to a nearby Phon headset.
                 val last = lastDeviceRecord
                 if (last != null && last.firmwareFlavor != FirmwareFlavor.Phon) {
+                    maybeAutoReconnectLastDevice("hardware_updated")
+                    return@collect
+                }
+                if (transportManager.hasConnectedStockClassicDevice()) {
                     return@collect
                 }
                 val phonReady = if (last != null) {
@@ -1062,14 +1063,29 @@ class DeviceRepository(
         val last = lastDeviceRecord ?: return
         when (last.firmwareFlavor) {
             FirmwareFlavor.StockHaylou -> {
-                val hardwareMatch = hardwareDevices.value.firstOrNull { it.id == last.stableId }
-                    ?: return
-                val isClassicReady = (aclConnectedDeviceId == last.stableId) ||
-                    transportManager.isDeviceClassicConnected(last.stableId)
-                if (!isClassicReady) return
-                if (autoConnectingDeviceId == last.stableId) return
-                autoConnectingDeviceId = last.stableId
-                autoConnectToDevice(hardwareMatch)
+                val directMatch = hardwareDevices.value.firstOrNull { it.id == last.stableId }
+                val candidate = if (directMatch != null) {
+                    val isDirectReady = (aclConnectedDeviceId == directMatch.id) ||
+                        transportManager.isDeviceClassicConnected(directMatch.id)
+                    if (isDirectReady) directMatch else null
+                } else {
+                    // Fallback for dual-MAC Stock headsets (e.g. Haylou S35 where BLE discovery MAC != Classic MAC):
+                    // match a connected bonded Stock Haylou device with the same saved display name.
+                    val savedName = last.displayName.trim()
+                    if (savedName.isNotEmpty()) {
+                        hardwareDevices.value.firstOrNull { dev ->
+                            dev.firmwareFlavor == FirmwareFlavor.StockHaylou &&
+                                dev.isBonded &&
+                                dev.name.trim().equals(savedName, ignoreCase = true) &&
+                                ((aclConnectedDeviceId == dev.id) || transportManager.isDeviceClassicConnected(dev.id))
+                        }
+                    } else {
+                        null
+                    }
+                } ?: return
+                if (autoConnectingDeviceId == candidate.id) return
+                autoConnectingDeviceId = candidate.id
+                autoConnectToDevice(candidate)
             }
             FirmwareFlavor.Phon -> {
                 val discovered = hardwareDevices.value.firstOrNull {

@@ -6,6 +6,7 @@
 package org.openhaylou.android.bluetooth
 
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
@@ -13,6 +14,7 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothSocket
@@ -299,6 +301,50 @@ class BluetoothTransportManager(
     private val adapterAvailable = java.util.concurrent.atomic.AtomicBoolean(adapter?.isEnabled == true)
     private var aclReceiverRegistered = false
     private var adapterStateReceiverRegistered = false
+    @Volatile
+    private var a2dpProxy: BluetoothProfile? = null
+    @Volatile
+    private var headsetProxy: BluetoothProfile? = null
+    private var a2dpProxyRequested = false
+    private var headsetProxyRequested = false
+
+    private val profileProxyListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            when (profile) {
+                BluetoothProfile.A2DP -> a2dpProxy = proxy
+                BluetoothProfile.HEADSET -> headsetProxy = proxy
+            }
+            _linkEvents.tryEmit(LinkEvent.BondedDevicesRefreshed)
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            when (profile) {
+                BluetoothProfile.A2DP -> {
+                    a2dpProxy = null
+                    a2dpProxyRequested = false
+                }
+                BluetoothProfile.HEADSET -> {
+                    headsetProxy = null
+                    headsetProxyRequested = false
+                }
+            }
+        }
+    }
+
+    private fun ensureClassicProfileProxiesRegistered() {
+        val btAdapter = adapter ?: return
+        if (!btAdapter.isEnabled || !BluetoothPermissionHelper.hasConnectPermission(appContext)) return
+        if (!a2dpProxyRequested && a2dpProxy == null) {
+            a2dpProxyRequested = runCatching {
+                btAdapter.getProfileProxy(appContext, profileProxyListener, BluetoothProfile.A2DP)
+            }.getOrDefault(false)
+        }
+        if (!headsetProxyRequested && headsetProxy == null) {
+            headsetProxyRequested = runCatching {
+                btAdapter.getProfileProxy(appContext, profileProxyListener, BluetoothProfile.HEADSET)
+            }.getOrDefault(false)
+        }
+    }
 
     private val adapterStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -357,6 +403,22 @@ class BluetoothTransportManager(
                     }
                     if (!explicitDisconnectRequested && controlSocket == null && connectingSocket == null) {
                         _linkEvents.tryEmit(LinkEvent.AclConnected(deviceId))
+                    }
+                }
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED)
+                    if (state == BluetoothProfile.STATE_CONNECTED) {
+                        val deviceId = opaqueIdFor(device)
+                        if (!deviceHandleMap.containsKey(deviceId) &&
+                            BluetoothPermissionHelper.hasConnectPermission(appContext) &&
+                            runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                        ) {
+                            refreshBondedDevices()
+                        }
+                        if (!explicitDisconnectRequested && controlSocket == null && connectingSocket == null) {
+                            _linkEvents.tryEmit(LinkEvent.AclConnected(deviceId))
+                        }
                     }
                 }
             }
@@ -459,12 +521,15 @@ class BluetoothTransportManager(
 
     fun ensureAclReceiverRegistered() {
         ensureAdapterStateReceiverRegistered()
+        ensureClassicProfileProxiesRegistered()
         if (aclReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_FOUND)
             addAction(BluetoothDevice.ACTION_UUID)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
         }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -988,6 +1053,21 @@ class BluetoothTransportManager(
     @SuppressLint("MissingPermission")
     fun isDeviceClassicConnected(deviceId: String): Boolean {
         if (!isAdapterEnabled() || !BluetoothPermissionHelper.hasConnectPermission(appContext)) return false
+        ensureClassicProfileProxiesRegistered()
+        // 1. Official public Android SDK APIs (reliable on Android 12-16 OEM ROMs where hidden reflection fails)
+        val a2dpHit = runCatching {
+            a2dpProxy?.connectedDevices?.any { opaqueIdFor(it) == deviceId } == true
+        }.getOrDefault(false)
+        if (a2dpHit) return true
+        val hfpHit = runCatching {
+            headsetProxy?.connectedDevices?.any { opaqueIdFor(it) == deviceId } == true
+        }.getOrDefault(false)
+        if (hfpHit) return true
+        val gattHit = runCatching {
+            bluetoothManager?.getConnectedDevices(BluetoothProfile.GATT)?.any { opaqueIdFor(it) == deviceId } == true
+        }.getOrDefault(false)
+        if (gattHit) return true
+        // 2. Fallback hidden-API check when profile proxies are still binding
         val dev = deviceHandleMap[deviceId] ?: return false
         return runCatching {
             BluetoothDevice::class.java.getMethod("isConnected").invoke(dev) as? Boolean
@@ -1529,6 +1609,17 @@ class BluetoothTransportManager(
             runCatching { appContext.unregisterReceiver(adapterStateReceiver) }
             adapterStateReceiverRegistered = false
         }
+        val btAdapter = adapter
+        a2dpProxy?.let { proxy ->
+            runCatching { btAdapter?.closeProfileProxy(BluetoothProfile.A2DP, proxy) }
+        }
+        a2dpProxy = null
+        a2dpProxyRequested = false
+        headsetProxy?.let { proxy ->
+            runCatching { btAdapter?.closeProfileProxy(BluetoothProfile.HEADSET, proxy) }
+        }
+        headsetProxy = null
+        headsetProxyRequested = false
         scope.cancel()
     }
 
