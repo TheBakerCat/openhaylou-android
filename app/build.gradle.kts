@@ -20,7 +20,7 @@ kotlin {
     }
 }
 
-val resolvedVersionName = System.getenv("OPENHAYLOU_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.2"
+val resolvedVersionName = System.getenv("OPENHAYLOU_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.3"
 val resolvedVersionCode = System.getenv("OPENHAYLOU_VERSION_CODE")?.trim()?.toIntOrNull()
     ?: run {
         val core = resolvedVersionName.removePrefix("v").substringBefore("-").substringBefore("+")
