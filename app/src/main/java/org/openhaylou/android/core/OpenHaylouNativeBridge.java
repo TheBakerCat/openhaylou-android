@@ -36,6 +36,8 @@ public final class OpenHaylouNativeBridge {
 
     public static native void nativeDestroySession(long handle);
 
+    public static native void nativeSetAdapterAvailable(long handle, boolean available);
+
     public static native void nativeSimulateHardwareAncButton(long handle);
 
     public static native int nativeFeedControlBytes(long handle, byte[] chunk);

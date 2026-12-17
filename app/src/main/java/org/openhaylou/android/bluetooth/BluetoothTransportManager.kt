@@ -211,7 +211,10 @@ class BluetoothTransportManager(
 
     sealed interface LinkEvent {
         data class ControlDisconnected(val unexpected: Boolean) : LinkEvent
-        data object AclReconnectedForRetainedDevice : LinkEvent
+        data class AclConnected(val deviceId: String) : LinkEvent
+        data object BondedDevicesRefreshed : LinkEvent
+        data object AdapterOff : LinkEvent
+        data object AdapterOn : LinkEvent
         data class Error(val message: String) : LinkEvent
     }
 
@@ -290,8 +293,28 @@ class BluetoothTransportManager(
     private var pendingGattReadOp: PendingGattBool? = null
     @Volatile
     private var pendingGattCccdDeferred: CompletableDeferred<Boolean>? = null
+    @Volatile
+    private var pendingPhonReadyDeferred: CompletableDeferred<Result<Int>>? = null
 
+    private val adapterAvailable = java.util.concurrent.atomic.AtomicBoolean(adapter?.isEnabled == true)
     private var aclReceiverRegistered = false
+    private var adapterStateReceiverRegistered = false
+
+    private val adapterStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            when (state) {
+                BluetoothAdapter.STATE_TURNING_OFF,
+                BluetoothAdapter.STATE_OFF -> handleBluetoothAdapterOff()
+                BluetoothAdapter.STATE_ON -> handleBluetoothAdapterOn()
+            }
+        }
+    }
+
+    init {
+        ensureAdapterStateReceiverRegistered()
+    }
 
     private val aclBroadcastReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -325,9 +348,15 @@ class BluetoothTransportManager(
                     }
                 }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
-                    val activeId = retainedDeviceId ?: return
-                    if (deviceHandleMap[activeId] == device && !explicitDisconnectRequested && controlSocket == null && connectingSocket == null) {
-                        _linkEvents.tryEmit(LinkEvent.AclReconnectedForRetainedDevice)
+                    val deviceId = opaqueIdFor(device)
+                    if (!deviceHandleMap.containsKey(deviceId) &&
+                        BluetoothPermissionHelper.hasConnectPermission(appContext) &&
+                        runCatching { device.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)
+                    ) {
+                        refreshBondedDevices()
+                    }
+                    if (!explicitDisconnectRequested && controlSocket == null && connectingSocket == null) {
+                        _linkEvents.tryEmit(LinkEvent.AclConnected(deviceId))
                     }
                 }
             }
@@ -391,7 +420,45 @@ class BluetoothTransportManager(
         }
     }
 
+    private fun ensureAdapterStateReceiverRegistered() {
+        if (adapterStateReceiverRegistered) return
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(adapterStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(adapterStateReceiver, filter)
+            }
+            adapterStateReceiverRegistered = true
+        }
+    }
+
+    private fun handleBluetoothAdapterOff() {
+        adapterAvailable.set(false)
+        runCatching { coreEngine.setAdapterAvailable(false) }
+        activeGeneration.incrementAndGet()
+        stopDiscoveryScan()
+        runCatching { connectingSocket?.close() }
+        connectingSocket = null
+        closeRcspOtaStream()
+        cancelPassivePhonWatch(disconnectGatt = false)
+        closePhonGatt()
+        tearDownControlStreamsOnly()
+        _linkEvents.tryEmit(LinkEvent.AdapterOff)
+    }
+
+    private fun handleBluetoothAdapterOn() {
+        adapterAvailable.set(true)
+        runCatching { coreEngine.setAdapterAvailable(true) }
+        refreshBondedDevices()
+        startPhonBleScan(5_000L)
+        _linkEvents.tryEmit(LinkEvent.AdapterOn)
+    }
+
+    fun isAdapterEnabled(): Boolean = adapterAvailable.get() && (adapter?.isEnabled != false)
+
     fun ensureAclReceiverRegistered() {
+        ensureAdapterStateReceiverRegistered()
         if (aclReceiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_FOUND)
@@ -414,6 +481,11 @@ class BluetoothTransportManager(
         ensureAclReceiverRegistered()
         if (!BluetoothPermissionHelper.hasConnectPermission(appContext)) return
         val btAdapter = adapter ?: return
+        if (!btAdapter.isEnabled) {
+            adapterAvailable.set(false)
+            return
+        }
+        adapterAvailable.set(true)
         val bondedSet = runCatching { btAdapter.bondedDevices }.getOrNull().orEmpty()
         for (device in bondedSet) {
             val opaqueId = opaqueIdFor(device)
@@ -507,6 +579,7 @@ class BluetoothTransportManager(
         if (_hardwareDevices.value.none { it.firmwareFlavor == FirmwareFlavor.Phon } && !_isScanning.value) {
             startPhonBleScan(4_000L)
         }
+        _linkEvents.tryEmit(LinkEvent.BondedDevicesRefreshed)
     }
 
     private fun buildBleScanFilters(phonOnly: Boolean): List<ScanFilter> = buildList {
@@ -589,7 +662,7 @@ class BluetoothTransportManager(
                 return@withContext Result.failure(SecurityException("Bluetooth permission is needed to connect"))
             }
             val btAdapter = adapter
-            if (btAdapter != null && !btAdapter.isEnabled) {
+            if (!isAdapterEnabled() || (btAdapter != null && !btAdapter.isEnabled)) {
                 return@withContext Result.failure(IOException("Turn on Bluetooth to connect to your headphones"))
             }
             val device = deviceHandleMap[deviceId]
@@ -913,17 +986,37 @@ class BluetoothTransportManager(
     }
 
     @SuppressLint("MissingPermission")
-    fun hasConnectedStockClassicDevice(): Boolean {
+    fun isDeviceClassicConnected(deviceId: String): Boolean {
+        if (!isAdapterEnabled() || !BluetoothPermissionHelper.hasConnectPermission(appContext)) return false
+        val dev = deviceHandleMap[deviceId] ?: return false
+        return runCatching {
+            BluetoothDevice::class.java.getMethod("isConnected").invoke(dev) as? Boolean
+        }.getOrNull() == true
+    }
+
+    @SuppressLint("MissingPermission")
+    fun hasDeviceHandle(deviceId: String): Boolean {
+        if (deviceHandleMap.containsKey(deviceId)) return true
         if (!BluetoothPermissionHelper.hasConnectPermission(appContext)) return false
+        val btAdapter = adapter ?: return false
+        val bonded = runCatching { btAdapter.bondedDevices }.getOrNull().orEmpty()
+        for (dev in bonded) {
+            if (opaqueIdFor(dev) == deviceId) {
+                deviceHandleMap[deviceId] = dev
+                return true
+            }
+        }
+        return false
+    }
+
+    @SuppressLint("MissingPermission")
+    fun hasConnectedStockClassicDevice(): Boolean {
+        if (!isAdapterEnabled() || !BluetoothPermissionHelper.hasConnectPermission(appContext)) return false
         val stockEntries = _hardwareDevices.value.filter {
             it.firmwareFlavor == FirmwareFlavor.StockHaylou && it.isBonded && !it.isSimulated
         }
         for (entry in stockEntries) {
-            val dev = deviceHandleMap[entry.id] ?: continue
-            val connected = runCatching {
-                BluetoothDevice::class.java.getMethod("isConnected").invoke(dev) as? Boolean
-            }.getOrNull() == true
-            if (connected) return true
+            if (isDeviceClassicConnected(entry.id)) return true
         }
         return false
     }
@@ -951,10 +1044,12 @@ class BluetoothTransportManager(
             return@withContext PassiveWakeResult.Unavailable
         }
         val btAdapter = adapter
-        if (btAdapter != null && !btAdapter.isEnabled) {
+        if (!isAdapterEnabled() || (btAdapter != null && !btAdapter.isEnabled)) {
             return@withContext PassiveWakeResult.Unavailable
         }
-        val device = deviceHandleMap[deviceId] ?: return@withContext PassiveWakeResult.Unavailable
+        val device = deviceHandleMap[deviceId] ?: run {
+            if (hasDeviceHandle(deviceId)) deviceHandleMap[deviceId] else null
+        } ?: return@withContext PassiveWakeResult.Unavailable
 
         cancelPassivePhonWatch(disconnectGatt = true)
         val wakeDeferred = CompletableDeferred<PassiveWakeResult>()
@@ -1017,7 +1112,7 @@ class BluetoothTransportManager(
                 return@withContext Result.failure(SecurityException("Bluetooth permission is needed to connect"))
             }
             val btAdapter = adapter
-            if (btAdapter != null && !btAdapter.isEnabled) {
+            if (!isAdapterEnabled() || (btAdapter != null && !btAdapter.isEnabled)) {
                 return@withContext Result.failure(IOException("Turn on Bluetooth to connect to your headphones"))
             }
             val device = deviceHandleMap[deviceId]
@@ -1031,8 +1126,9 @@ class BluetoothTransportManager(
             retainedDeviceId = deviceId
 
             val readyDeferred = CompletableDeferred<Result<Int>>()
+            pendingPhonReadyDeferred = readyDeferred
             val discoveryStarted = java.util.concurrent.atomic.AtomicBoolean(false)
-            var mtuFallbackJob: Job? = null
+            val mtuFallbackJobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
             val gattCallback = object : BluetoothGattCallback() {
                 override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
                     if (activeGeneration.get() != gen) {
@@ -1040,26 +1136,31 @@ class BluetoothTransportManager(
                         return
                     }
                     if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
-                        discoveryStarted.set(false)
                         runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
                         if (!runCatching { gatt.requestMtu(517) }.getOrDefault(false)) {
                             if (discoveryStarted.compareAndSet(false, true)) {
-                                runCatching { gatt.discoverServices() }
-                            }
-                        } else {
-                            mtuFallbackJob?.cancel()
-                            mtuFallbackJob = scope.launch {
-                                delay(1_200L)
-                                if (activeGeneration.get() == gen &&
-                                    !readyDeferred.isCompleted &&
-                                    discoveryStarted.compareAndSet(false, true)
-                                ) {
-                                    runCatching { gatt.discoverServices() }
+                                if (!runCatching { gatt.discoverServices() }.getOrDefault(false)) {
+                                    readyDeferred.complete(Result.failure(IOException("Could not start service discovery")))
                                 }
                             }
+                        } else {
+                            mtuFallbackJobRef.getAndSet(
+                                scope.launch {
+                                    delay(1_200L)
+                                    if (activeGeneration.get() == gen &&
+                                        !readyDeferred.isCompleted &&
+                                        discoveryStarted.compareAndSet(false, true)
+                                    ) {
+                                        if (!runCatching { gatt.discoverServices() }.getOrDefault(false)) {
+                                            readyDeferred.complete(Result.failure(IOException("Could not start service discovery")))
+                                        }
+                                    }
+                                }
+                            )?.cancel()
                         }
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
-                        mtuFallbackJob?.cancel()
+                        mtuFallbackJobRef.getAndSet(null)?.cancel()
+                        failPendingGattOperations()
                         if (!readyDeferred.isCompleted) {
                             readyDeferred.complete(Result.failure(IOException("Couldn't connect to Phon BLE device")))
                         } else {
@@ -1070,12 +1171,14 @@ class BluetoothTransportManager(
 
                 override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                     if (activeGeneration.get() != gen) return
-                    mtuFallbackJob?.cancel()
+                    mtuFallbackJobRef.getAndSet(null)?.cancel()
                     if (status == BluetoothGatt.GATT_SUCCESS) {
                         phonMaxWriteLimit = maxOf(20, minOf(512, mtu - 3))
                     }
                     if (discoveryStarted.compareAndSet(false, true)) {
-                        runCatching { gatt.discoverServices() }
+                        if (!runCatching { gatt.discoverServices() }.getOrDefault(false)) {
+                            readyDeferred.complete(Result.failure(IOException("Could not start service discovery")))
+                        }
                     }
                 }
 
@@ -1092,9 +1195,9 @@ class BluetoothTransportManager(
                     val telem = svc.getCharacteristic(UUID_PHON_TELEMETRY)
 
                     scope.launch {
-                        val c1 = runCatching { enableGattNotifications(gatt, cmd) }.getOrDefault(false)
+                        val c1 = runCatching { enableGattNotifications(gatt, cmd, gen) }.getOrDefault(false)
                         val c2 = if (c1 && telem != null) {
-                            runCatching { enableGattNotifications(gatt, telem) }.getOrDefault(false)
+                            runCatching { enableGattNotifications(gatt, telem, gen) }.getOrDefault(false)
                         } else {
                             c1
                         }
@@ -1119,8 +1222,9 @@ class BluetoothTransportManager(
                     status: Int,
                 ) {
                     if (activeGeneration.get() != gen) return
-                    pendingGattCccdDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+                    val def = pendingGattCccdDeferred
                     pendingGattCccdDeferred = null
+                    def?.complete(status == BluetoothGatt.GATT_SUCCESS)
                 }
 
                 override fun onCharacteristicWrite(
@@ -1221,7 +1325,10 @@ class BluetoothTransportManager(
             val waitMs = if (autoConnect) 15_000L else 10_000L
             val outcome = withTimeoutOrNull(waitMs) { readyDeferred.await() }
                 ?: Result.failure(IOException("Timed out connecting to Phon headset"))
-            mtuFallbackJob?.cancel()
+            mtuFallbackJobRef.getAndSet(null)?.cancel()
+            if (pendingPhonReadyDeferred === readyDeferred) {
+                pendingPhonReadyDeferred = null
+            }
             if (outcome.isFailure || isCancelled(gen)) {
                 closePhonGatt()
                 return@withContext Result.failure(
@@ -1238,33 +1345,48 @@ class BluetoothTransportManager(
     private suspend fun enableGattNotifications(
         gatt: BluetoothGatt,
         ch: BluetoothGattCharacteristic,
-    ): Boolean {
+        gen: Long,
+    ): Boolean = withContext(Dispatchers.IO) {
         if (!BluetoothPermissionHelper.hasConnectPermission(appContext)) {
-            return false
+            return@withContext false
         }
-        if (!runCatching { gatt.setCharacteristicNotification(ch, true) }.getOrDefault(false)) {
-            return false
-        }
-        val cccd = ch.getDescriptor(UUID_CCCD) ?: return true
-        val deferred = CompletableDeferred<Boolean>()
-        pendingGattCccdDeferred = deferred
+        val acquired = runCatching {
+            gattOpSemaphore.tryAcquire(3_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+        }.getOrDefault(false)
+        if (!acquired) return@withContext false
         try {
-            val ok = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
-                } else {
-                    cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                    gatt.writeDescriptor(cccd)
+            if (isCancelled(gen) || phonGatt !== gatt || !isAdapterEnabled()) {
+                return@withContext false
+            }
+            if (!BluetoothPermissionHelper.hasConnectPermission(appContext)) {
+                return@withContext false
+            }
+            if (!runCatching { gatt.setCharacteristicNotification(ch, true) }.getOrDefault(false)) {
+                return@withContext false
+            }
+            val cccd = ch.getDescriptor(UUID_CCCD) ?: return@withContext true
+            val deferred = CompletableDeferred<Boolean>()
+            pendingGattCccdDeferred = deferred
+            try {
+                val ok = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == BluetoothStatusCodes.SUCCESS
+                    } else {
+                        cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                        gatt.writeDescriptor(cccd)
+                    }
+                }.getOrDefault(false)
+                if (!ok) {
+                    return@withContext false
                 }
-            }.getOrDefault(false)
-            if (!ok) {
-                return false
+                withTimeoutOrNull(3_000L) { deferred.await() } ?: false
+            } finally {
+                if (pendingGattCccdDeferred === deferred) {
+                    pendingGattCccdDeferred = null
+                }
             }
-            return withTimeoutOrNull(3_000L) { deferred.await() } ?: false
         } finally {
-            if (pendingGattCccdDeferred === deferred) {
-                pendingGattCccdDeferred = null
-            }
+            gattOpSemaphore.release()
         }
     }
 
@@ -1366,8 +1488,7 @@ class BluetoothTransportManager(
 
     fun maxPhonAttWriteLimit(): Int = phonMaxWriteLimit
 
-    @SuppressLint("MissingPermission")
-    fun closePhonGatt() {
+    private fun failPendingGattOperations() {
         pendingGattWriteOp?.let { op ->
             op.ok = false
             op.latch.countDown()
@@ -1380,6 +1501,13 @@ class BluetoothTransportManager(
         pendingGattReadOp = null
         pendingGattCccdDeferred?.complete(false)
         pendingGattCccdDeferred = null
+    }
+
+    @SuppressLint("MissingPermission")
+    fun closePhonGatt() {
+        failPendingGattOperations()
+        pendingPhonReadyDeferred?.complete(Result.failure(IOException("Phon BLE disconnected")))
+        pendingPhonReadyDeferred = null
         phonCmdChar = null
         phonOtaChar = null
         val g = phonGatt
@@ -1396,6 +1524,10 @@ class BluetoothTransportManager(
         if (aclReceiverRegistered) {
             runCatching { appContext.unregisterReceiver(aclBroadcastReceiver) }
             aclReceiverRegistered = false
+        }
+        if (adapterStateReceiverRegistered) {
+            runCatching { appContext.unregisterReceiver(adapterStateReceiver) }
+            adapterStateReceiverRegistered = false
         }
         scope.cancel()
     }

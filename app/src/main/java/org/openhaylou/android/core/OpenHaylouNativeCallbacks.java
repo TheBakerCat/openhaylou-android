@@ -24,9 +24,9 @@ public interface OpenHaylouNativeCallbacks {
         String detail
     );
 
-    default void onSendPhonGattBytes(byte[] packet) {}
+    default boolean onSendPhonGattBytes(byte[] packet) { return true; }
 
-    default void onSendPhonOtaBytes(byte[] packet) {}
+    default boolean onSendPhonOtaBytes(byte[] packet) { return true; }
 
     default void onRequestPhonCachedRead() {}
 }

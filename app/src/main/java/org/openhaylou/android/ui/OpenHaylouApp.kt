@@ -494,6 +494,8 @@ fun OpenHaylouApp(
             connectionPhase = state.connectionPhase,
             isScanning = state.isScanning,
             hasBluetoothPermissions = hasBtPermissions,
+            autoReconnectLastDevice = state.autoReconnectLastDevice,
+            onToggleAutoReconnect = viewModel::setAutoReconnectLastDevice,
             onRequestPermissions = {
                 permissionLauncher.launch(
                     BluetoothPermissionHelper.requiredPermissions().toTypedArray()

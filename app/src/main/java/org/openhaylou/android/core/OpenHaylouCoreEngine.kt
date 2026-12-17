@@ -423,6 +423,10 @@ class OpenHaylouCoreEngine {
         }
     }
 
+    fun setAdapterAvailable(available: Boolean, handle: Long = 0L) {
+        OpenHaylouNativeBridge.nativeSetAdapterAvailable(handle, available)
+    }
+
     fun feedControlBytes(handle: Long, bytes: ByteArray) {
         if (handle != 0L && bytes.isNotEmpty()) {
             OpenHaylouNativeBridge.nativeFeedControlBytes(handle, bytes)
@@ -778,11 +782,21 @@ class OpenHaylouCoreEngine {
         val resolvedCode = if (errorCode > 0) errorCode else extractDiagnosticCode(rawDetail)
         val step = extractDiagnosticToken(rawDetail, "step=")
         val devStatus = extractDiagnosticToken(rawDetail, "status=").toIntOrNull() ?: 0
+        val e5Count = extractDiagnosticToken(rawDetail, "e5=").toIntOrNull()
+        val nativeMsg = extractDiagnosticMessage(rawDetail)
         val lower = rawDetail.lowercase()
 
-        val base = when (resolvedCode) {
-            9 -> "Headphone verification did not match during update setup"
-            6, 10 -> when {
+        val base = when {
+            devStatus == 142 -> when {
+                nativeMsg.isNotBlank() -> nativeMsg
+                e5Count != null && e5Count <= 8 ->
+                    "Incompatible stock flash/bank layout (0x8E REMOTE_FILE_NOT_MATCH after $e5Count header reads; verify stock S40 v1.0.3.0)"
+                e5Count != null ->
+                    "Transfer aborted by headphones (0x8E after $e5Count blocks; RFCOMM read timeout or flash mismatch)"
+                else -> "Headphones rejected firmware file match (0x8E REMOTE_FILE_NOT_MATCH)"
+            }
+            resolvedCode == 9 -> "Headphone verification did not match during update setup"
+            resolvedCode == 6 || resolvedCode == 10 -> when {
                 "battery" in lower || "low power" in lower ->
                     "Charge your headphones above 50% before updating"
                 "multipoint" in lower || "host" in lower || "dual" in lower || "second" in lower ->
@@ -794,14 +808,14 @@ class OpenHaylouCoreEngine {
                 else ->
                     "Headphones declined the update request"
             }
-            8 -> "This update file isn't compatible with these headphones"
-            12 -> "Headphones could not verify the transferred update package"
-            5, 11 -> when {
+            resolvedCode == 8 -> "This update file isn't compatible with these headphones"
+            resolvedCode == 12 -> "Headphones could not verify the transferred update package"
+            resolvedCode == 5 || resolvedCode == 11 -> when {
                 "auth" in lower -> "Headphone verification did not match during update setup"
                 else -> "Interrupted while sending update data to headphones"
             }
-            2, 3 -> "Update connection closed by headphones. Keep them nearby and try again"
-            4 -> "Headphones didn't respond in time. Close other headphone apps and try again"
+            resolvedCode == 2 || resolvedCode == 3 -> "Update connection closed by headphones. Keep them nearby and try again"
+            resolvedCode == 4 -> "Headphones didn't respond in time. Close other headphone apps and try again"
             else -> when {
                 "auth" in lower -> "Headphone verification did not match during update setup"
                 "battery" in lower -> "Charge your headphones above 50% before updating"
@@ -825,6 +839,9 @@ class OpenHaylouCoreEngine {
             if (devStatus > 0) {
                 add("status=$devStatus")
             }
+            if (devStatus == 142 && e5Count != null) {
+                add("e5=$e5Count")
+            }
         }
         return if (suffixParts.isEmpty()) base else "$base (${suffixParts.joinToString(", ")})"
     }
@@ -838,6 +855,12 @@ class OpenHaylouCoreEngine {
         val start = idx + marker.length
         val end = rawDetail.indexOf(' ', start).let { if (it < 0) rawDetail.length else it }
         return rawDetail.substring(start, end).trim()
+    }
+
+    private fun extractDiagnosticMessage(rawDetail: String): String {
+        val idx = rawDetail.indexOf("msg=")
+        if (idx < 0) return ""
+        return rawDetail.substring(idx + 4).trim()
     }
 
     fun applyPhonProPeq(

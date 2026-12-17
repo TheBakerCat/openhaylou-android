@@ -88,6 +88,7 @@ data class OpenHaylouUiState(
     val crashDump: CrashDumpSummary = CrashDumpSummary(),
     val diagnosticsState: PhonDiagnosticsState = PhonDiagnosticsState(),
     val updateState: UpdateAvailabilityState = UpdateAvailabilityState(),
+    val autoReconnectLastDevice: Boolean = true,
 )
 
 class OpenHaylouViewModel(
@@ -138,7 +139,8 @@ class OpenHaylouViewModel(
         combine(
             repository.diagnosticsState,
             repository.updateState,
-        ) { diag, upd -> Pair(diag, upd) },
+            repository.autoReconnectLastDevice,
+        ) { diag, upd, autoRec -> Triple(diag, upd, autoRec) },
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val connGroup = values[0] as Quad<OpenHaylouTab, ConnectionPhase, TransportKind, DiscoveredDevice?>
@@ -151,7 +153,7 @@ class OpenHaylouViewModel(
         @Suppress("UNCHECKED_CAST")
         val studioGroup = values[4] as Quint<PeqStudioState, PsychoacousticsState, ConvolverState, PeripheralsConfigState, CrashDumpSummary>
         @Suppress("UNCHECKED_CAST")
-        val diagUpdGroup = values[5] as Pair<PhonDiagnosticsState, UpdateAvailabilityState>
+        val diagUpdGroup = values[5] as Triple<PhonDiagnosticsState, UpdateAvailabilityState, Boolean>
         OpenHaylouUiState(
             selectedTab = connGroup.first,
             connectionPhase = connGroup.second,
@@ -179,6 +181,7 @@ class OpenHaylouViewModel(
             crashDump = studioGroup.fifth,
             diagnosticsState = diagUpdGroup.first,
             updateState = diagUpdGroup.second,
+            autoReconnectLastDevice = diagUpdGroup.third,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -203,6 +206,8 @@ class OpenHaylouViewModel(
     }
 
     fun disconnect() = repository.disconnect()
+
+    fun setAutoReconnectLastDevice(enabled: Boolean) = repository.setAutoReconnectLastDevice(enabled)
 
     fun refreshTelemetry() = repository.refreshTelemetry()
 

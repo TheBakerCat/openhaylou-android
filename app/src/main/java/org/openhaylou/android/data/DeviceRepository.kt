@@ -32,6 +32,7 @@ import org.openhaylou.android.domain.ConvolverState
 import org.openhaylou.android.domain.CrashDumpSummary
 import org.openhaylou.android.domain.CustomEqPreset
 import org.openhaylou.android.domain.DeviceCapabilities
+import org.openhaylou.android.domain.DeviceFormFactor
 import org.openhaylou.android.domain.DeviceTelemetryState
 import org.openhaylou.android.domain.DiscoveredDevice
 import org.openhaylou.android.domain.EarSide
@@ -45,6 +46,7 @@ import org.openhaylou.android.domain.MultipointPolicy
 import org.openhaylou.android.domain.MultipointState
 import org.openhaylou.android.domain.PhonAudioMode
 import org.openhaylou.android.domain.PhonAuracastSource
+import org.openhaylou.android.domain.PhonBeaconInfo
 import org.openhaylou.android.domain.PhonCapabilities
 import org.openhaylou.android.domain.PhonCrashSlot
 import org.openhaylou.android.domain.PhonCueConfig
@@ -343,7 +345,7 @@ class DeviceRepository(
     }
 
     private fun schedulePhonAutoReconnect(device: DiscoveredDevice) {
-        if (device.isSimulated || userExplicitDisconnect) return
+        if (device.isSimulated || userExplicitDisconnect || !_autoReconnectLastDevice.value || !transportManager.isAdapterEnabled()) return
         cancelPhonAutoReconnect()
         phonAutoReconnectJob = scope.launch {
             try {
@@ -351,7 +353,7 @@ class DeviceRepository(
                 val delaysMs = longArrayOf(800L, 2_000L, 4_000L)
                 for ((attemptIdx, waitMs) in delaysMs.withIndex()) {
                     delay(waitMs)
-                    if (userExplicitDisconnect || _otaState.value.isTransferActive) return@launch
+                    if (userExplicitDisconnect || !_autoReconnectLastDevice.value || !transportManager.isAdapterEnabled() || _otaState.value.isTransferActive) return@launch
                     if (_connectionPhase.value == ConnectionPhase.Connected) return@launch
                     transportManager.startPhonBleScan(3_500L)
                     val attemptJob = connectToPhonDeviceInternal(
@@ -364,11 +366,11 @@ class DeviceRepository(
 
                 // Non-blocking passive hardware BLE autoConnect watch: holds ZERO mutexes and keeps
                 // _connectionPhase == Disconnected until the headset wakes/returns in range.
-                while (isActive && !userExplicitDisconnect && !_otaState.value.isTransferActive) {
+                while (isActive && !userExplicitDisconnect && _autoReconnectLastDevice.value && transportManager.isAdapterEnabled() && !_otaState.value.isTransferActive) {
                     if (_connectionPhase.value == ConnectionPhase.Connected) return@launch
                     when (transportManager.awaitPassivePhonWake(device.id)) {
                         BluetoothTransportManager.PassiveWakeResult.Ready -> {
-                            if (userExplicitDisconnect || _otaState.value.isTransferActive) return@launch
+                            if (userExplicitDisconnect || !_autoReconnectLastDevice.value || !transportManager.isAdapterEnabled() || _otaState.value.isTransferActive) return@launch
                             if (_connectionPhase.value == ConnectionPhase.Connected) return@launch
                             val wakeConnectJob = connectToPhonDeviceInternal(
                                 device = device,
@@ -389,6 +391,56 @@ class DeviceRepository(
             } finally {
                 transportManager.cancelPassivePhonWatch(disconnectGatt = false)
                 syncForegroundKeepAlive()
+            }
+        }
+    }
+
+    private fun schedulePassivePhonLastDeviceWatch(record: LastDeviceRecord) {
+        if (userExplicitDisconnect || !_autoReconnectLastDevice.value || !transportManager.isAdapterEnabled()) return
+        cancelPhonAutoReconnect()
+        phonAutoReconnectJob = scope.launch {
+            try {
+                while (isActive && !userExplicitDisconnect && _autoReconnectLastDevice.value &&
+                    transportManager.isAdapterEnabled() && !_otaState.value.isTransferActive
+                ) {
+                    if (_connectionPhase.value == ConnectionPhase.Connected ||
+                        _connectionPhase.value == ConnectionPhase.Connecting
+                    ) {
+                        return@launch
+                    }
+                    when (transportManager.awaitPassivePhonWake(record.stableId)) {
+                        BluetoothTransportManager.PassiveWakeResult.Ready -> {
+                            if (userExplicitDisconnect || !_autoReconnectLastDevice.value ||
+                                !transportManager.isAdapterEnabled() || _otaState.value.isTransferActive
+                            ) {
+                                return@launch
+                            }
+                            if (_connectionPhase.value == ConnectionPhase.Connected ||
+                                _connectionPhase.value == ConnectionPhase.Connecting
+                            ) {
+                                return@launch
+                            }
+                            val target = hardwareDevices.value.firstOrNull { it.id == record.stableId }
+                                ?: syntheticPhonDeviceFromRecord(record)
+                            autoConnectingDeviceId = target.id
+                            val wakeConnectJob = connectToPhonDeviceInternal(
+                                device = target,
+                                useAutoConnect = false,
+                            )
+                            wakeConnectJob.join()
+                            if (_connectionPhase.value == ConnectionPhase.Connected) return@launch
+                            delay(2_000L)
+                        }
+                        BluetoothTransportManager.PassiveWakeResult.TransientFailure -> {
+                            delay(3_000L)
+                        }
+                        BluetoothTransportManager.PassiveWakeResult.Unavailable -> {
+                            return@launch
+                        }
+                    }
+                }
+            } finally {
+                transportManager.cancelPassivePhonWatch(disconnectGatt = false)
             }
         }
     }
@@ -497,13 +549,18 @@ class DeviceRepository(
     private val _isScanningAuracast = MutableStateFlow(false)
     val isScanningAuracast: StateFlow<Boolean> = _isScanningAuracast.asStateFlow()
 
+    private val _autoReconnectLastDevice = MutableStateFlow(true)
+    val autoReconnectLastDevice: StateFlow<Boolean> = _autoReconnectLastDevice.asStateFlow()
+
     val hardwareDevices: StateFlow<List<DiscoveredDevice>> = transportManager.hardwareDevices
     val isScanning: StateFlow<Boolean> = transportManager.isScanning
 
     @Volatile
     private var userExplicitDisconnect = false
     @Volatile
-    private var autoConnectingPhonId: String? = null
+    private var autoConnectingDeviceId: String? = null
+    @Volatile
+    private var lastDeviceRecord: LastDeviceRecord? = null
 
     @Volatile
     private var sessionHandle: Long = 0L
@@ -533,13 +590,11 @@ class DeviceRepository(
             transportManager.writeRcspBytes(packet)
         }
 
-        override fun onSendPhonGattBytes(packet: ByteArray) {
+        override fun onSendPhonGattBytes(packet: ByteArray): Boolean =
             transportManager.writePhonCommandBytes(packet)
-        }
 
-        override fun onSendPhonOtaBytes(packet: ByteArray) {
+        override fun onSendPhonOtaBytes(packet: ByteArray): Boolean =
             transportManager.writePhonOtaBytes(packet)
-        }
 
         override fun onRequestPhonCachedRead() {
             transportManager.requestPhonCachedRead()
@@ -594,6 +649,7 @@ class DeviceRepository(
     init {
         loadPersistedCustomPresets()
         loadPersistedUpdateSettings()
+        loadPersistedReconnectSettings()
 
         // Conflated latest-wins ANC mode switcher (prevents voice-prompt queue pileup & stale snapback on Stock Haylou)
         scope.launch {
@@ -774,6 +830,7 @@ class DeviceRepository(
             }
             transportManager.refreshBondedDevices()
             transportManager.startPhonBleScan(5_000L)
+            maybeAutoReconnectLastDevice("startup")
             if (appContext != null) {
                 maybeRunScheduledUpdateCheck()
             }
@@ -787,10 +844,13 @@ class DeviceRepository(
 
         scope.launch {
             hardwareDevices.collect { list ->
-                if (userExplicitDisconnect) return@collect
+                if (userExplicitDisconnect || !_autoReconnectLastDevice.value || !transportManager.isAdapterEnabled()) {
+                    return@collect
+                }
                 if (_transportKind.value == TransportKind.ClassicRfcomm ||
                     _transportKind.value == TransportKind.BlePhonGatt ||
-                    _connectionPhase.value == ConnectionPhase.Connecting) {
+                    _connectionPhase.value == ConnectionPhase.Connecting ||
+                    _connectionPhase.value == ConnectionPhase.Connected) {
                     return@collect
                 }
                 // Never auto-hijack to an idle nearby Phon headset when a bonded Stock Haylou headset
@@ -798,13 +858,25 @@ class DeviceRepository(
                 if (transportManager.hasConnectedStockClassicDevice()) {
                     return@collect
                 }
-                val phonReady = list.firstOrNull {
-                    it.firmwareFlavor == FirmwareFlavor.Phon &&
-                        (it.phonBeacon?.isConnectableReady != false)
+                val last = lastDeviceRecord
+                if (last != null && last.firmwareFlavor != FirmwareFlavor.Phon) {
+                    return@collect
+                }
+                val phonReady = if (last != null) {
+                    list.firstOrNull {
+                        it.id == last.stableId &&
+                            it.firmwareFlavor == FirmwareFlavor.Phon &&
+                            (it.phonBeacon?.isConnectableReady != false)
+                    }
+                } else {
+                    list.firstOrNull {
+                        it.firmwareFlavor == FirmwareFlavor.Phon &&
+                            (it.phonBeacon?.isConnectableReady != false)
+                    }
                 } ?: return@collect
-                if (autoConnectingPhonId != phonReady.id) {
-                    autoConnectingPhonId = phonReady.id
-                    connectToDevice(phonReady)
+                if (autoConnectingDeviceId != phonReady.id) {
+                    autoConnectingDeviceId = phonReady.id
+                    autoConnectToDevice(phonReady)
                 }
             }
         }
@@ -818,22 +890,80 @@ class DeviceRepository(
                             _connectionPhase.value = ConnectionPhase.ReconnectingCodecChange
                             _statusBanner.value = "Restarting headphones to switch audio quality..."
                         } else if (event.unexpected) {
+                            _transportKind.value = TransportKind.None
                             _connectionPhase.value = ConnectionPhase.Disconnected
                             _diagnosticsState.value = PhonDiagnosticsState()
                             _statusBanner.value = "Headphones disconnected"
                         }
                     }
-                    BluetoothTransportManager.LinkEvent.AclReconnectedForRetainedDevice -> {
+                    is BluetoothTransportManager.LinkEvent.AclConnected -> {
                         val retained = _activeDevice.value
                         val phase = _connectionPhase.value
                         if (
                             retained != null &&
                             !retained.isSimulated &&
+                            retained.id == event.deviceId &&
+                            (pendingLdacReconnect || phase == ConnectionPhase.ReconnectingCodecChange) &&
                             phase != ConnectionPhase.Connecting &&
                             phase != ConnectionPhase.Connected
                         ) {
-                            connectToDevice(retained)
+                            autoConnectToDevice(retained)
+                        } else {
+                            maybeAutoReconnectLastDevice(
+                                trigger = "acl_connected",
+                                aclConnectedDeviceId = event.deviceId,
+                            )
                         }
+                    }
+                    BluetoothTransportManager.LinkEvent.BondedDevicesRefreshed -> {
+                        maybeAutoReconnectLastDevice("bonded_refreshed")
+                    }
+                    BluetoothTransportManager.LinkEvent.AdapterOff -> {
+                        if (_activeDevice.value?.isSimulated == true && _transportKind.value == TransportKind.SimulatedDevice) {
+                            return@collect
+                        }
+                        val wasActiveOrConnecting = _connectionPhase.value != ConnectionPhase.Disconnected ||
+                            _activeDevice.value != null ||
+                            sessionHandle != 0L ||
+                            phonAutoReconnectJob?.isActive == true
+                        autoConnectingDeviceId = null
+                        cancelPhonAutoReconnect()
+                        cancelAutoSaveProPeq()
+                        pendingLdacReconnect = false
+                        if (_otaState.value.isTransferActive) {
+                            _otaState.value = OtaUiState(
+                                phase = OtaPhase.Failed,
+                                detail = "Bluetooth was turned off during the update",
+                                isTransferActive = false,
+                            )
+                        }
+                        val inFlight = connectJob
+                        connectJob = null
+                        inFlight?.cancel()
+                        scope.launch {
+                            inFlight?.join()
+                            sessionMutex.withLock {
+                                if (_activeDevice.value?.isSimulated == true && _transportKind.value == TransportKind.SimulatedDevice) {
+                                    return@withLock
+                                }
+                                val oldHandle = sessionHandle
+                                sessionHandle = 0L
+                                if (oldHandle != 0L) {
+                                    withContext(Dispatchers.IO) {
+                                        coreEngine.closeSession(oldHandle)
+                                    }
+                                }
+                                resetActiveSessionUiStateLocked(
+                                    bannerMessage = if (wasActiveOrConnecting) "Bluetooth turned off" else null
+                                )
+                            }
+                        }
+                    }
+                    BluetoothTransportManager.LinkEvent.AdapterOn -> {
+                        if (_statusBanner.value == "Bluetooth turned off") {
+                            _statusBanner.value = null
+                        }
+                        maybeAutoReconnectLastDevice("adapter_on")
                     }
                     is BluetoothTransportManager.LinkEvent.Error -> {
                         _statusBanner.value = event.message
@@ -861,10 +991,145 @@ class DeviceRepository(
         connectToDevice(target)
     }
 
+    fun setAutoReconnectLastDevice(enabled: Boolean) {
+        _autoReconnectLastDevice.value = enabled
+        val prefs = try {
+            appContext?.getSharedPreferences(PREFS_AUTO_RECONNECT_NAME, Context.MODE_PRIVATE)
+        } catch (_: Throwable) {
+            null
+        }
+        prefs?.edit()?.putBoolean(KEY_AUTO_RECONNECT_LAST_DEVICE, enabled)?.apply()
+        if (!enabled) {
+            cancelPhonAutoReconnect()
+            syncForegroundKeepAlive()
+        } else if (!userExplicitDisconnect) {
+            maybeAutoReconnectLastDevice("toggle_enabled")
+        }
+    }
+
+    private fun loadPersistedReconnectSettings() {
+        val prefs = try {
+            appContext?.getSharedPreferences(PREFS_AUTO_RECONNECT_NAME, Context.MODE_PRIVATE)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        _autoReconnectLastDevice.value = prefs.getBoolean(KEY_AUTO_RECONNECT_LAST_DEVICE, true)
+        lastDeviceRecord = deserializeLastDeviceRecord(prefs.getString(KEY_LAST_DEVICE_RECORD, null))
+    }
+
+    private fun persistLastDeviceRecord(record: LastDeviceRecord) {
+        lastDeviceRecord = record
+        val prefs = try {
+            appContext?.getSharedPreferences(PREFS_AUTO_RECONNECT_NAME, Context.MODE_PRIVATE)
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        prefs.edit().putString(KEY_LAST_DEVICE_RECORD, serializeLastDeviceRecord(record)).apply()
+    }
+
+    private fun syntheticPhonDeviceFromRecord(record: LastDeviceRecord): DiscoveredDevice =
+        DiscoveredDevice(
+            id = record.stableId,
+            name = record.displayName,
+            redactedAddress = DiscoveredDevice.REDACTED_MAC,
+            pid = record.pid,
+            modelLabel = if (record.modelId == GitHubReleaseUpdater.PHON_MODEL_ID_S40) "Phon · Haylou S40" else "Phon Device",
+            formFactor = DeviceFormFactor.HeadsetSingle,
+            rssiDbm = null,
+            isBonded = true,
+            isSimulated = false,
+            firmwareFlavor = FirmwareFlavor.Phon,
+            modelId = record.modelId,
+            phonBeacon = PhonBeaconInfo(
+                modelId = record.modelId,
+                hasManufacturerBeacon = false,
+                isConnectableReady = true,
+            ),
+        )
+
+    private fun maybeAutoReconnectLastDevice(
+        trigger: String,
+        aclConnectedDeviceId: String? = null,
+    ) {
+        if (!_autoReconnectLastDevice.value || userExplicitDisconnect) return
+        if (!transportManager.isAdapterEnabled() || _otaState.value.isTransferActive) return
+        if (_connectionPhase.value == ConnectionPhase.Connected ||
+            _connectionPhase.value == ConnectionPhase.Connecting ||
+            _transportKind.value != TransportKind.None
+        ) {
+            return
+        }
+        val last = lastDeviceRecord ?: return
+        when (last.firmwareFlavor) {
+            FirmwareFlavor.StockHaylou -> {
+                val hardwareMatch = hardwareDevices.value.firstOrNull { it.id == last.stableId }
+                    ?: return
+                val isClassicReady = (aclConnectedDeviceId == last.stableId) ||
+                    transportManager.isDeviceClassicConnected(last.stableId)
+                if (!isClassicReady) return
+                if (autoConnectingDeviceId == last.stableId) return
+                autoConnectingDeviceId = last.stableId
+                autoConnectToDevice(hardwareMatch)
+            }
+            FirmwareFlavor.Phon -> {
+                val discovered = hardwareDevices.value.firstOrNull {
+                    it.id == last.stableId && (it.phonBeacon?.isConnectableReady != false)
+                }
+                if (discovered != null) {
+                    if (autoConnectingDeviceId != discovered.id) {
+                        autoConnectingDeviceId = discovered.id
+                        autoConnectToDevice(discovered)
+                    }
+                    return
+                }
+                if (aclConnectedDeviceId == last.stableId && transportManager.hasDeviceHandle(last.stableId)) {
+                    val synthetic = syntheticPhonDeviceFromRecord(last)
+                    if (autoConnectingDeviceId != synthetic.id) {
+                        autoConnectingDeviceId = synthetic.id
+                        autoConnectToDevice(synthetic)
+                    }
+                    return
+                }
+                if (phonAutoReconnectJob?.isActive != true && transportManager.hasDeviceHandle(last.stableId)) {
+                    schedulePassivePhonLastDeviceWatch(last)
+                }
+            }
+        }
+    }
+
+    private fun resetActiveSessionUiStateLocked(bannerMessage: String? = null) {
+        _transportKind.value = TransportKind.None
+        _connectionPhase.value = ConnectionPhase.Disconnected
+        _activeDevice.value = null
+        _capabilities.value = DeviceCapabilities()
+        _telemetry.value = DeviceTelemetryState()
+        _phonCapabilities.value = null
+        _auracastSources.value = emptyList()
+        _isScanningAuracast.value = false
+        _peqStudio.value = PeqStudioState.initial()
+        _psychoacoustics.value = PsychoacousticsState()
+        _convolver.value = ConvolverState()
+        _peripherals.value = PeripheralsConfigState()
+        _multipointState.value = MultipointState()
+        _pairingProtoState.value = PairingProtoState()
+        _findMyState.value = FindMyState()
+        _crashDump.value = CrashDumpSummary()
+        _diagnosticsState.value = PhonDiagnosticsState()
+        if (bannerMessage != null) {
+            _statusBanner.value = bannerMessage
+        }
+    }
+
     fun connectToDevice(device: DiscoveredDevice) {
         userExplicitDisconnect = false
+        autoConnectingDeviceId = null
         cancelPhonAutoReconnect()
         connectToDeviceInternal(device, useAutoConnect = false)
+    }
+
+    private fun autoConnectToDevice(device: DiscoveredDevice): Job {
+        cancelPhonAutoReconnect()
+        return connectToDeviceInternal(device, useAutoConnect = false)
     }
 
     private fun connectToPhonDeviceInternal(
@@ -887,6 +1152,7 @@ class DeviceRepository(
         }
 
         val launched = scope.launch {
+            try {
             previousConnect?.cancelAndJoin()
             sessionMutex.withLock {
                 _connectionPhase.value = ConnectionPhase.Connecting
@@ -1026,15 +1292,23 @@ class DeviceRepository(
                                         sessionMutex.withLock {
                                             if (sessionHandle == handle && !userExplicitDisconnect) {
                                                 sessionHandle = 0L
-                                                autoConnectingPhonId = null
+                                                autoConnectingDeviceId = null
                                                 _transportKind.value = TransportKind.None
                                                 _connectionPhase.value = ConnectionPhase.Disconnected
                                                 _diagnosticsState.value = PhonDiagnosticsState()
-                                                _statusBanner.value = "Reconnecting to ${device.name}..."
                                                 withContext(Dispatchers.IO) {
                                                     coreEngine.closeSession(handle)
                                                 }
-                                                schedulePhonAutoReconnect(device)
+                                                if (transportManager.isAdapterEnabled() && _autoReconnectLastDevice.value) {
+                                                    _statusBanner.value = "Reconnecting to ${device.name}..."
+                                                    schedulePhonAutoReconnect(device)
+                                                } else {
+                                                    _statusBanner.value = if (transportManager.isAdapterEnabled()) {
+                                                        "Headphones disconnected"
+                                                    } else {
+                                                        "Bluetooth turned off"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1043,7 +1317,7 @@ class DeviceRepository(
                         )
                     } catch (ce: CancellationException) {
                         sessionHandle = 0L
-                        autoConnectingPhonId = null
+                        if (autoConnectingDeviceId == device.id) autoConnectingDeviceId = null
                         withContext(Dispatchers.IO) { coreEngine.closeSession(handle) }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
@@ -1053,13 +1327,22 @@ class DeviceRepository(
 
                     if (result.isSuccess && sessionHandle == handle) {
                         val syncResult = withContext(Dispatchers.IO) {
-                            val negotiated = coreEngine.negotiatePhonCapabilities(
+                            val initialNegotiated = coreEngine.negotiatePhonCapabilities(
                                 handle = handle,
                                 fallbackModelId = device.modelId,
                                 cacheKey = device.id,
                             )
                             val ok = coreEngine.syncInitialState(handle)
-                            Triple(ok, negotiated, OpenHaylouNativeBridge.nativeGetStateSnapshot(handle))
+                            val finalCaps = if (ok && initialNegotiated.synthesizedFallback) {
+                                coreEngine.negotiatePhonCapabilities(
+                                    handle = handle,
+                                    fallbackModelId = device.modelId,
+                                    cacheKey = device.id,
+                                )
+                            } else {
+                                initialNegotiated
+                            }
+                            Triple(ok, finalCaps, OpenHaylouNativeBridge.nativeGetStateSnapshot(handle))
                         }
                         val (syncOk, ofCaps, rawKv) = syncResult
                         if (sessionHandle == handle && syncOk) {
@@ -1071,19 +1354,30 @@ class DeviceRepository(
                                 deviceName = device.name,
                                 modelName = snap.phonModelName,
                             )
-                            _telemetry.value = resolveDisplayNameFallback(
+                            val resolvedTel = resolveDisplayNameFallback(
                                 snap,
                                 device.name.ifBlank { snap.phonModelName.ifBlank { initialMarketingName } },
                             )
+                            _telemetry.value = resolvedTel
                             hydratePhonStatesFromKv(rawKv, fromAsyncCallback = false, syncSavedFlashBands = true)
                             _connectionPhase.value = ConnectionPhase.Connected
+                            persistLastDeviceRecord(
+                                LastDeviceRecord(
+                                    stableId = device.id,
+                                    displayName = resolvedTel.localBluetoothName.ifBlank { device.name.ifBlank { initialMarketingName } },
+                                    firmwareFlavor = FirmwareFlavor.Phon,
+                                    transportKind = TransportKind.BlePhonGatt,
+                                    pid = device.pid,
+                                    modelId = ofCaps.modelId.takeIf { it > 0 } ?: device.modelId,
+                                )
+                            )
                             probeSilentCrashDump(handle)
                             if (appContext != null && !checkedPhonFwThisSession) {
                                 maybeCheckFirmwareUpdateOnConnect()
                             }
                         } else if (sessionHandle == handle) {
                             sessionHandle = 0L
-                            autoConnectingPhonId = null
+                            if (autoConnectingDeviceId == device.id) autoConnectingDeviceId = null
                             withContext(Dispatchers.IO) { coreEngine.closeSession(handle) }
                             transportManager.closePhonGatt()
                             _transportKind.value = TransportKind.None
@@ -1093,7 +1387,7 @@ class DeviceRepository(
                         }
                     } else {
                         sessionHandle = 0L
-                        autoConnectingPhonId = null
+                        if (autoConnectingDeviceId == device.id) autoConnectingDeviceId = null
                         withContext(Dispatchers.IO) { coreEngine.closeSession(handle) }
                         _transportKind.value = TransportKind.None
                         _connectionPhase.value = ConnectionPhase.Disconnected
@@ -1158,9 +1452,20 @@ class DeviceRepository(
                         }
                         if (sessionHandle == handle && _transportKind.value == TransportKind.ClassicRfcomm) {
                             val restored = restoreStockCustomCurveIfNeeded(snap, device.id)
-                            _telemetry.value = resolveDisplayNameFallback(
+                            val resolvedTel = resolveDisplayNameFallback(
                                 restored,
                                 device.name.ifBlank { caps.marketingName },
+                            )
+                            _telemetry.value = resolvedTel
+                            persistLastDeviceRecord(
+                                LastDeviceRecord(
+                                    stableId = device.id,
+                                    displayName = resolvedTel.localBluetoothName.ifBlank { device.name.ifBlank { caps.marketingName } },
+                                    firmwareFlavor = FirmwareFlavor.StockHaylou,
+                                    transportKind = TransportKind.ClassicRfcomm,
+                                    pid = device.pid,
+                                    modelId = device.modelId,
+                                )
                             )
                         }
                     } else {
@@ -1178,6 +1483,11 @@ class DeviceRepository(
                     }
                 }
             }
+            } finally {
+                if (autoConnectingDeviceId == device.id) {
+                    autoConnectingDeviceId = null
+                }
+            }
         }
         connectJob = launched
         return launched
@@ -1189,7 +1499,7 @@ class DeviceRepository(
             return
         }
         userExplicitDisconnect = true
-        autoConnectingPhonId = null
+        autoConnectingDeviceId = null
         cancelPhonAutoReconnect()
         cancelAutoSaveProPeq()
         OpenHaylouConnectionService.sync(appContext, null)
@@ -1210,10 +1520,7 @@ class DeviceRepository(
                         coreEngine.closeSession(oldHandle)
                     }
                 }
-                _transportKind.value = TransportKind.None
-                _connectionPhase.value = ConnectionPhase.Disconnected
-                _diagnosticsState.value = PhonDiagnosticsState()
-                _activeDevice.value = null
+                resetActiveSessionUiStateLocked()
             }
         }
     }
@@ -2661,9 +2968,21 @@ class DeviceRepository(
         }
     }
 
+    data class LastDeviceRecord(
+        val stableId: String,
+        val displayName: String,
+        val firmwareFlavor: FirmwareFlavor,
+        val transportKind: TransportKind,
+        val pid: Int = 0x22,
+        val modelId: Int = 18,
+    )
+
     companion object {
         private const val ASYNC_GUARD_WINDOW_NS = 450_000_000L
         private const val PREFS_PRO_EQ_NAME = "openhaylou_pro_eq_v1"
+        private const val PREFS_AUTO_RECONNECT_NAME = "openhaylou_reconnect_v1"
+        private const val KEY_AUTO_RECONNECT_LAST_DEVICE = "auto_reconnect_last_device"
+        private const val KEY_LAST_DEVICE_RECORD = "last_device_record_v1"
         private const val AUTO_SAVE_PEQ_DELAY_MS = 1_800L
         private const val KEY_DISMISSED_CRASH_FINGERPRINT = "dismissed_crash_fingerprint"
         private const val KEY_CRASH_FIRST_SEEN_MAP = "phon_crash_first_seen_v1"
@@ -2671,6 +2990,42 @@ class DeviceRepository(
         private const val KEY_UPDATE_CHECK_INTERVAL = "update_check_interval"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_DISMISSED_UPDATE_PAIR = "dismissed_update_pair"
+
+        internal fun serializeLastDeviceRecord(record: LastDeviceRecord): String =
+            listOf(
+                record.stableId.trim(),
+                record.displayName.replace('\t', ' ').replace('\n', ' ').trim(),
+                record.firmwareFlavor.name,
+                record.transportKind.name,
+                record.pid.toString(),
+                record.modelId.toString(),
+            ).joinToString("\t")
+
+        internal fun deserializeLastDeviceRecord(raw: String?): LastDeviceRecord? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split('\t')
+            if (parts.size < 4) return null
+            val stableId = parts[0].trim()
+            if (!stableId.startsWith("bt:") ||
+                stableId.length <= 3 ||
+                stableId.substring(3).any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }
+            ) {
+                return null
+            }
+            val displayName = parts[1].trim().ifEmpty { "Headphones" }
+            val flavor = runCatching { FirmwareFlavor.valueOf(parts[2].trim()) }.getOrNull() ?: return null
+            val transport = runCatching { TransportKind.valueOf(parts[3].trim()) }.getOrNull() ?: return null
+            val pid = parts.getOrNull(4)?.trim()?.toIntOrNull() ?: 0x22
+            val modelId = parts.getOrNull(5)?.trim()?.toIntOrNull() ?: 18
+            return LastDeviceRecord(
+                stableId = stableId,
+                displayName = displayName,
+                firmwareFlavor = flavor,
+                transportKind = transport,
+                pid = pid,
+                modelId = modelId,
+            )
+        }
 
         internal fun computeCrashFingerprint(report: String): String =
             GitHubReleaseUpdater.sha256Hex(report.trim().toByteArray(Charsets.UTF_8))

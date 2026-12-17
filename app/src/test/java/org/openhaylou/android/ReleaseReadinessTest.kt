@@ -25,6 +25,7 @@ import org.openhaylou.android.domain.FirmwareFlavor
 import org.openhaylou.android.domain.GestureAction
 import org.openhaylou.android.domain.PhonCapabilities
 import org.openhaylou.android.domain.TouchTrigger
+import org.openhaylou.android.domain.TransportKind
 
 class ReleaseReadinessTest {
 
@@ -381,5 +382,46 @@ class ReleaseReadinessTest {
             },
         )
         assertNull(missingBr28SumUpdater.checkFirmwareUpdate(br28Tel).getOrThrow())
+    }
+
+    @Test
+    fun rcspOta0x8eDiagnosticsSurfaceBlockContextAndMessage() {
+        val engine = OpenHaylouCoreEngine()
+        val earlyFail = engine.friendlyOtaFailureMessage(
+            errorCode = 12,
+            rawDetail = "step=TransferringBlocks code=12 status=142 e5=3 msg=Incompatible stock flash/bank layout (0x8E REMOTE_FILE_NOT_MATCH after 3 header reads; verify stock S40 v1.0.3.0)",
+        )
+        assertTrue(earlyFail.contains("Incompatible stock flash/bank layout"))
+        assertTrue(earlyFail.contains("status=142"))
+        assertTrue(earlyFail.contains("e5=3"))
+
+        val midTransferFail = engine.friendlyOtaFailureMessage(
+            errorCode = 12,
+            rawDetail = "step=TransferringBlocks code=12 status=142 e5=42 msg=Transfer aborted by headphones (0x8E after 42 blocks, 21504 bytes; RFCOMM read timeout or flash mismatch)",
+        )
+        assertTrue(midTransferFail.contains("Transfer aborted by headphones"))
+        assertTrue(midTransferFail.contains("RFCOMM read timeout"))
+        assertTrue(midTransferFail.contains("status=142"))
+        assertTrue(midTransferFail.contains("e5=42"))
+    }
+
+    @Test
+    fun lastDeviceRecordRoundTripsOpaqueIdsAndRejectsRawMacPii() {
+        val stock = DeviceRepository.LastDeviceRecord(
+            stableId = "bt:a1b2c3d4",
+            displayName = "Haylou S40",
+            firmwareFlavor = FirmwareFlavor.StockHaylou,
+            transportKind = TransportKind.ClassicRfcomm,
+            pid = 0x22,
+            modelId = 18,
+        )
+        val encoded = DeviceRepository.serializeLastDeviceRecord(stock)
+        val decoded = DeviceRepository.deserializeLastDeviceRecord(encoded)
+        assertEquals(stock, decoded)
+
+        val piiRejected = DeviceRepository.deserializeLastDeviceRecord(
+            "AA:BB:CC:DD:EE:FF\tHaylou S40\tStockHaylou\tClassicRfcomm\t34\t18"
+        )
+        assertNull(piiRejected)
     }
 }

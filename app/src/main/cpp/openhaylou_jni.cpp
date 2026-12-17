@@ -555,6 +555,26 @@ struct JniSessionContext {
         env->DeleteLocalRef(arr);
     }
 
+    bool emit_bytes_bool(jmethodID mid, const uint8_t* data, size_t len) {
+        if (closed.load(std::memory_order_acquire)) return false;
+        if (callback_ref == nullptr || mid == nullptr || data == nullptr || len == 0) return false;
+        ScopedJniEnv env_guard(vm);
+        JNIEnv* env = env_guard.get();
+        if (env == nullptr) return false;
+
+        jbyteArray arr = env->NewByteArray(static_cast<jsize>(len));
+        if (arr == nullptr) return false;
+        env->SetByteArrayRegion(arr, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(data));
+        const jboolean ok = env->CallBooleanMethod(callback_ref, mid, arr);
+        bool succeeded = (ok == JNI_TRUE);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            succeeded = false;
+        }
+        env->DeleteLocalRef(arr);
+        return succeeded;
+    }
+
     void emit_kv_state(const std::string& kv) {
         if (closed.load(std::memory_order_acquire)) return;
         if (callback_ref == nullptr || mid_state_updated == nullptr) return;
@@ -639,6 +659,7 @@ std::shared_ptr<JniSessionContext> take_session(jlong id) {
 
 std::mutex g_phon_cap_cache_mutex;
 std::unordered_map<std::string, phon::PhonCapabilities> g_phon_cap_cache;
+std::atomic<bool> g_adapter_available{true};
 
 int map_phon_anc_to_stock_wire(phon::PhonAncMode m) {
     switch (m) {
@@ -1374,6 +1395,9 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeCreateSession(
 
         ctx->cb_transport = std::make_shared<phon::CallbackTransport>(std::move(hooks));
         ctx->client = std::make_unique<phon::OpenHaylouClient>(ctx->cb_transport);
+        if (!g_adapter_available.load(std::memory_order_acquire)) {
+            ctx->client->set_adapter_available(false);
+        }
         ctx->client->set_state_changed_callback([weak_ctx](const phon::DeviceState& st) {
             if (auto locked = weak_ctx.lock()) {
                 locked->emit_state(st);
@@ -1393,6 +1417,47 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeDestroySession(
 ) {
     if (auto ctx = take_session(handle)) {
         ctx->shutdown();
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeSetAdapterAvailable(
+    JNIEnv*,
+    jclass,
+    jlong handle,
+    jboolean available
+) {
+    const bool avail = (available == JNI_TRUE);
+    if (handle == 0) {
+        g_adapter_available.store(avail, std::memory_order_release);
+        std::vector<std::shared_ptr<JniSessionContext>> sessions;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mutex);
+            sessions.reserve(g_sessions.size());
+            for (const auto& entry : g_sessions) {
+                if (entry.second != nullptr && !entry.second->simulated) {
+                    sessions.push_back(entry.second);
+                }
+            }
+        }
+        for (const auto& ctx : sessions) {
+            if (ctx->client != nullptr) {
+                ctx->client->set_adapter_available(avail);
+            }
+            if (ctx->phon_client != nullptr) {
+                ctx->phon_client->set_adapter_available(avail);
+            }
+        }
+        return;
+    }
+    if (auto ctx = find_session(handle)) {
+        if (ctx->simulated) return;
+        if (ctx->client != nullptr) {
+            ctx->client->set_adapter_available(avail);
+        }
+        if (ctx->phon_client != nullptr) {
+            ctx->phon_client->set_adapter_available(avail);
+        }
     }
 }
 
@@ -1460,6 +1525,13 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeSyncInitialState(
                 (snap.peq_studio_state.flags & phon::PhonPeqStudioFlags::FactoryCompEnabled) != 0u,
                 std::memory_order_release
             );
+        }
+        if (const auto real_caps = ctx->phon_client->cached_capabilities()) {
+            if (!real_caps->synthesized_fallback) {
+                std::lock_guard<std::mutex> lk(ctx->phon_state_mutex);
+                ctx->phon_caps = *real_caps;
+                caps_copy = *real_caps;
+            }
         }
         if (has_smart_anc_v2_caps(caps_copy) &&
             caps_copy->has_feature(phon::PhonFeatureFlags::FitSealCalib)) {
@@ -2214,9 +2286,9 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeCreatePhonSession(
         }
         ctx->mid_state_updated = env->GetMethodID(cls, "onStateUpdated", "(Ljava/lang/String;)V");
         ctx->mid_ota_progress = env->GetMethodID(cls, "onOtaProgress", "(IIJJLjava/lang/String;)V");
-        ctx->mid_send_phon_gatt = env->GetMethodID(cls, "onSendPhonGattBytes", "([B)V");
+        ctx->mid_send_phon_gatt = env->GetMethodID(cls, "onSendPhonGattBytes", "([B)Z");
         if (env->ExceptionCheck()) env->ExceptionClear();
-        ctx->mid_send_phon_ota = env->GetMethodID(cls, "onSendPhonOtaBytes", "([B)V");
+        ctx->mid_send_phon_ota = env->GetMethodID(cls, "onSendPhonOtaBytes", "([B)Z");
         if (env->ExceptionCheck()) env->ExceptionClear();
         ctx->mid_req_phon_cached_read = env->GetMethodID(cls, "onRequestPhonCachedRead", "()V");
         if (env->ExceptionCheck()) env->ExceptionClear();
@@ -2259,11 +2331,15 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeCreatePhonSession(
                 return phon::Result<void>::failure(phon::ErrorCode::NotConnected, "Session closed");
             }
             if (ch == phon::TransportChannel::PhonOta) {
-                locked->emit_bytes(locked->mid_send_phon_ota, data.data(), data.size());
+                if (!locked->emit_bytes_bool(locked->mid_send_phon_ota, data.data(), data.size())) {
+                    return phon::Result<void>::failure(phon::ErrorCode::TransportError, "Phon OTA GATT write failed");
+                }
                 return phon::Result<void>::success();
             }
             if (ch == phon::TransportChannel::PhonGatt) {
-                locked->emit_bytes(locked->mid_send_phon_gatt, data.data(), data.size());
+                if (!locked->emit_bytes_bool(locked->mid_send_phon_gatt, data.data(), data.size())) {
+                    return phon::Result<void>::failure(phon::ErrorCode::TransportError, "Phon GATT command write failed");
+                }
                 return phon::Result<void>::success();
             }
             return phon::Result<void>::failure(phon::ErrorCode::InvalidArgument, "Invalid Phon channel");
@@ -2271,6 +2347,9 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeCreatePhonSession(
 
         ctx->cb_transport = std::make_shared<phon::CallbackTransport>(std::move(hooks));
         ctx->phon_client = std::make_unique<phon::PhonGattClient>(ctx->cb_transport);
+        if (!g_adapter_available.load(std::memory_order_acquire)) {
+            ctx->phon_client->set_adapter_available(false);
+        }
         ctx->phon_client->set_cached_read_fallback([weak_ctx]() {
             if (auto locked = weak_ctx.lock()) {
                 locked->emit_void(locked->mid_req_phon_cached_read);
@@ -2344,7 +2423,7 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeNegotiatePhonCapab
     if (force_refresh != JNI_TRUE && !cache_key.empty()) {
         std::lock_guard<std::mutex> lk(g_phon_cap_cache_mutex);
         auto it = g_phon_cap_cache.find(cache_key);
-        if (it != g_phon_cap_cache.end()) {
+        if (it != g_phon_cap_cache.end() && !it->second.synthesized_fallback) {
             if (ctx != nullptr) {
                 std::lock_guard<std::mutex> slk(ctx->phon_state_mutex);
                 ctx->phon_caps = it->second;
@@ -2364,7 +2443,7 @@ Java_org_openhaylou_android_core_OpenHaylouNativeBridge_nativeNegotiatePhonCapab
         std::lock_guard<std::mutex> slk(ctx->phon_state_mutex);
         ctx->phon_caps = resolved;
     }
-    if (!cache_key.empty()) {
+    if (!cache_key.empty() && res.ok() && !resolved.synthesized_fallback) {
         std::lock_guard<std::mutex> lk(g_phon_cap_cache_mutex);
         g_phon_cap_cache[cache_key] = resolved;
     }

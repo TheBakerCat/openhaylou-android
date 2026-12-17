@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -56,6 +57,8 @@ fun DevicePickerSheet(
     connectionPhase: ConnectionPhase,
     isScanning: Boolean,
     hasBluetoothPermissions: Boolean,
+    autoReconnectLastDevice: Boolean = true,
+    onToggleAutoReconnect: (Boolean) -> Unit = {},
     onRequestPermissions: () -> Unit,
     onScanClicked: () -> Unit,
     onSelectDevice: (DiscoveredDevice) -> Unit,
@@ -236,6 +239,44 @@ fun DevicePickerSheet(
                             }
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Switch) {
+                        onToggleAutoReconnect(!autoReconnectLastDevice)
+                    },
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.large,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-reconnect last device",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Reconnect automatically when nearby or powered on",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Switch(
+                        checked = autoReconnectLastDevice,
+                        onCheckedChange = onToggleAutoReconnect,
+                    )
                 }
             }
 
